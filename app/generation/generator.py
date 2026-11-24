@@ -156,6 +156,29 @@ class OpenAILikeLLM:
         )
         return resp.choices[0].message.content or ""
 
+    def generate_stream(self, prompt: str, *, max_tokens: int = 1024):
+        """流式生成：逐 token yield 文本片段。
+
+        为什么流式对 RAG 重要：真 LLM 生成 200 字要几秒，用户盯着空白等很痛苦；
+        流式让首字延迟降到几百毫秒，体验差异巨大。DeepSeek/OpenAI 兼容接口
+        用 SSE（Server-Sent Events），SDK 的 stream=True 已经帮我们解析好了。
+
+        签名不带 -> Iterator[str] 注解是为了不让轻量 CI 环境强依赖 typing 扩展。
+        """
+        stream = self._load().chat.completions.create(
+            model=self.model,
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=max_tokens,
+            temperature=0.1,
+            stream=True,
+        )
+        for chunk in stream:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta.content
+            if delta:
+                yield delta
+
 
 class MockLLM:
     """零依赖抽取式回答：从证据里挑与问题字面重叠最多的一句，标注引用。

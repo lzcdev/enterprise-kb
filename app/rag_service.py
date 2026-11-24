@@ -42,15 +42,13 @@ class RAGService:
         self.registry = registry or get_registry()
         self.enforce_tenant = enforce_tenant
 
-    def answer(self, question: str, *, tenant_id: str = "default",
-               top_k: Optional[int] = None, top_n: Optional[int] = None,
-               score_threshold: Optional[float] = None) -> Answer:
-        """回答一个问题，返回答案 + 引用来源 + 耗时。
+    def _prepare(self, question: str, tenant_id: str, top_k, top_n, score_threshold):
+        """前置链路：身份校验 -> 配置 -> 召回 -> 精排 -> 拼 prompt。
 
-        流程：身份校验 -> 解析租户配置 -> 粗召回(top_k) -> 精排取 top_n
-              -> 拼prompt -> LLM生成 -> 解析引用。
-        参数优先级：方法显式传参 > 租户配置覆盖 > 全局默认。
-        关键短路：候选为空直接返回"未找到"，不调用 LLM（防幻觉）。
+        抽出来的原因：/ask 和 /ask/stream 必须共用完全相同的检索逻辑，
+        否则两条路径会漂移（比如一条改了阈值另一条忘了），这类 bug 极难发现。
+        返回 (Answer 或 None, prompt 或 None, candidates, t0)；
+        第一个非 None 表示短路（无证据），后两个为 None/空。
         """
         t0 = time.perf_counter()
 
@@ -88,15 +86,33 @@ class RAGService:
         if not candidates:
             log_event("empty_short_circuit", tenant_id=tenant_id,
                       elapsed_ms=(time.perf_counter() - t0) * 1000)
-            return Answer(
+            return (Answer(
                 answer="知识库中没有相关信息，无法回答该问题。",
                 sources=[], question=question,
                 elapsed_ms=(time.perf_counter() - t0) * 1000,
-            )
+            ), None, [], t0)
+
+        return (None, build_prompt(question, candidates), candidates, t0)
+
+    def answer_with_evidence(self, question: str, *, tenant_id: str = "default",
+                             top_k: Optional[int] = None, top_n: Optional[int] = None,
+                             score_threshold: Optional[float] = None
+                             ) -> tuple[Answer, list[ScoredChunk]]:
+        """回答并返回本次【真正送入 LLM 的证据】，供评测使用。
+
+        为什么要单独暴露证据：
+            RAGAS 的 faithfulness/context_precision 必须基于"生成时实际看到的
+            证据"来判。若评测另取粗召回 top5，而生成实际用精排 top3，judge 在
+            评一份 LLM 根本没看过的材料 —— 分数再漂亮也是自欺欺人。
+            这个方法是 answer() 的超集：answer() 复用它，行为完全不变。
+        """
+        short, prompt, candidates, t0 = self._prepare(
+            question, tenant_id, top_k, top_n, score_threshold)
+        if short is not None:
+            return short, []
 
         # ③ 拼 prompt + ④ 生成
         t3 = time.perf_counter()
-        prompt = build_prompt(question, candidates)
         raw = self.llm.generate(prompt)
         log_event("generate", tenant_id=tenant_id,
                   elapsed_ms=(time.perf_counter() - t3) * 1000,
@@ -109,7 +125,66 @@ class RAGService:
         log_event("answer_done", tenant_id=tenant_id,
                   elapsed_ms=(time.perf_counter() - t0) * 1000,
                   sources=len(sources))
-        return Answer(
+        return (Answer(
             answer=raw, sources=sources, question=question,
             elapsed_ms=(time.perf_counter() - t0) * 1000,
-        )
+        ), candidates)
+
+    def answer(self, question: str, *, tenant_id: str = "default",
+               top_k: Optional[int] = None, top_n: Optional[int] = None,
+               score_threshold: Optional[float] = None) -> Answer:
+        """回答一个问题，返回答案 + 引用来源 + 耗时。
+
+        流程：身份校验 -> 解析租户配置 -> 粗召回(top_k) -> 精排取 top_n
+              -> 拼prompt -> LLM生成 -> 解析引用。
+        参数优先级：方法显式传参 > 租户配置覆盖 > 全局默认。
+        关键短路：候选为空直接返回"未找到"，不调用 LLM（防幻觉）。
+        """
+        out, _ = self.answer_with_evidence(
+            question, tenant_id=tenant_id, top_k=top_k, top_n=top_n,
+            score_threshold=score_threshold)
+        return out
+
+    def answer_stream(self, question: str, *, tenant_id: str = "default",
+                      top_k: Optional[int] = None, top_n: Optional[int] = None,
+                      score_threshold: Optional[float] = None):
+        """流式回答：yield 文本片段，最后 yield 一个特殊标记携带 sources。
+
+        为什么不用"边生成边解析引用"？因为 [n] 引用可能在句子中间才出现，
+        边流边校验会把还没完整的引用误判为幻觉。正确做法是流完累积全文，
+        再统一做引用校验——所以 sources 在最后一个 chunk 给出。
+
+        LLM 不支持流式时优雅降级：一次性 generate 后整段 yield，
+        这样 MockLLM 和所有现有实现不用改就能跑 /ask/stream。
+        """
+        short, prompt, candidates, t0 = self._prepare(
+            question, tenant_id, top_k, top_n, score_threshold)
+        if short is not None:
+            yield short.answer
+            yield {"__sources__": [], "__elapsed_ms__": short.elapsed_ms}
+            return
+
+        t3 = time.perf_counter()
+        stream_fn = getattr(self.llm, "generate_stream", None)
+        if stream_fn is None:
+            # 降级路径：模型没有流式能力，一次性生成后整段输出
+            raw = self.llm.generate(prompt)
+            yield raw
+        else:
+            pieces = []
+            for piece in stream_fn(prompt):
+                pieces.append(piece)
+                yield piece
+            raw = "".join(pieces)
+
+        log_event("generate_stream", tenant_id=tenant_id,
+                  elapsed_ms=(time.perf_counter() - t3) * 1000,
+                  model=self.llm.model_id)
+
+        # 流完后再统一校验引用（理由见 docstring）
+        sources = parse_citations(raw, candidates, verify=True)
+        log_event("answer_stream_done", tenant_id=tenant_id,
+                  elapsed_ms=(time.perf_counter() - t0) * 1000,
+                  sources=len(sources))
+        yield {"__sources__": [s.model_dump() for s in sources],
+               "__elapsed_ms__": (time.perf_counter() - t0) * 1000}

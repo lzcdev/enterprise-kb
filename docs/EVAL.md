@@ -86,6 +86,58 @@ recall@3 = 0.90   faithfulness = 0.15   abstention = 1.00
 
 门禁非 0 退出码自动让流水线失败。配合灰度/蓝绿发布，就是完整的"测→部署→盯指标→回滚"闭环。这部分留待下一步。
 
+## 五之二、真 LLM 评测：RAGAS 四指标 + LLM-judge
+
+确定性近似能验证控制流，但语义质量必须靠 LLM 裁判。本项目手写了 RAGAS 四指标（`app/eval/ragas_metrics.py`），judge 是注入的 `Callable[str, str]`，所以"无 key 跑控制流、有 key 跑真质量"是同一套代码。
+
+```bash
+# 1) 配 key（.env 已在 .gitignore，绝不进 Git）
+echo 'LLM_API_KEY=sk-xxx' > .env
+
+# 2) 真 judge + 真 LLM 生成，端到端评测建立基线
+.venv/bin/python scripts/run_ragas_eval.py --judge api --answer-llm api \
+    --score-threshold 0.05 --save-baseline
+
+# 3) 改代码后重跑对比基线，任一指标退化 > 0.05 就 exit 1
+.venv/bin/python scripts/run_ragas_eval.py --judge api --answer-llm api \
+    --score-threshold 0.05
+
+# 无 key：mock judge 只验证管线通不通（全 Yes≈1.0，不代表质量）
+.venv/bin/python scripts/run_ragas_eval.py --judge mock
+```
+
+### 四个指标在问什么
+
+| 指标 | 只看什么 | 防什么问题 |
+|---|---|---|
+| `faithfulness` 忠实度 | 问题 + 证据 + 答案 | 答案流畅但编造 |
+| `answer_relevancy` 相关性 | 问题 + 答案 | 答非所问 |
+| `context_precision` 上下文精度 | 问题 + 证据排序 | 有用证据排在后面 |
+| `context_recall` 上下文召回 | 问题 + 标准答案 + 证据 | 证据不足、漏关键事实 |
+
+### 本轮踩过的三个评测陷阱（都写进测试固化了）
+
+1. **基线口径混用**：mock judge 恒返回 Yes≈1.0，真 judge 通常 0.7~0.95。共用一份基线，首次真评测必然误报"大幅退化"。→ 按 judge 分文件：`ragas_baseline.json` / `ragas_baseline_api.json`。
+2. **judge 看的证据 ≠ LLM 看的证据**：旧脚本 contexts 取粗召回 top5，生成却用精排 top3 + 阈值 0.3，judge 在评 LLM 根本没看过的材料。→ `RAGService.answer_with_evidence()` 返回真正送进 prompt 的证据，评测复用它。
+3. **阈值与 embedding 不匹配**：prototype 档哈希向量相似度普遍 0.1~0.3，生产默认阈值 0.3 会把正确证据全滤掉，真 judge 如实打 0。→ 评测用 `--score-threshold 0.05` 显式覆盖（只影响评测进程），切 Qwen3 真模型后无需此参数。
+
+这三处都是"假评测"：分数看似合理，实际测的不是想测的东西。mock judge 阶段全被 1.0 掩盖，换真 judge 才暴露。
+
+### 真 judge 实测结果与诚实边界
+
+50 题全量实测（DeepSeek 生成 + DeepSeek judge，3m40s）：
+
+| 指标 | 得分 |
+|---|---|
+| faithfulness | 0.98 |
+| answer_relevancy | 0.94 |
+| context_precision | 0.72 |
+| context_recall | 0.86 |
+
+逐题看扣分点，两个真问题：
+- **context_precision 偏低（0.72）**：哈希 embedding 语义弱，相关证据有时排在后面（如 Q01 引用 [2] 而非 [1]）。切 Qwen3 真 embedding 后应改善——这正是"模型升级要用评测证明价值"的用武之地。
+- **拒答题的 judge 盲区**：Q06/Q11/Q12 都是正确答案"知识库中没有相关信息"，但 judge 对没有事实断言的答案打分不一致（忠实度 0 或 1、相关性 0）。**RAGAS 四指标不是为拒答场景设计的**，生产应单独用 `abstention_accuracy` 这类确定性指标测拒答（本项目 `app/eval/runner.py` 已实现）。这是把评测指标当银弹会踩的坑——必须知道每个指标"不测什么"。
+
 ## 六、面试话术
 
 > **问：RAG 项目怎么验证效果？和普通后端测试有什么不同？**

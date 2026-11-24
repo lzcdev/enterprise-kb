@@ -97,3 +97,86 @@ class LLM(Protocol):
     model_id: str
 
     def generate(self, prompt: str, *, max_tokens: int = 1024) -> str: ...
+
+
+# ==================== Agent 层契约 ====================
+# 为什么单独一组契约？Agent 与 RAG 的本质区别是"谁决定下一步"：
+# RAG 是写死的流水线（检索→重排→生成），Agent 是模型每轮自己选动作。
+# 要支持这种"涌现流程"，必须有统一的「工具描述 / 调用请求 / 执行结果」格式，
+# 否则模型输出和代码执行之间无法对接。这就是下面三个数据类的职责。
+
+
+@dataclass
+class ToolSpec:
+    """工具说明书：告诉 LLM「有什么工具、什么时候用、参数怎么填」。
+
+    这是 Function Calling 的核心——模型不认识你的 Python 函数，
+    它只读这段自然语言描述 + JSON Schema。描述写得好不好，直接决定
+    模型会不会在正确的时机选对工具。生产里这一步叫 prompt engineering。
+    """
+    name: str
+    description: str
+    parameters: dict  # JSON Schema：{"type":"object","properties":{...},"required":[...]}
+
+
+@dataclass
+class ToolCall:
+    """模型发出的调用请求：工具名 + 参数。注意——它只是「请求」，还没执行。"""
+    id: str
+    name: str
+    arguments: dict
+
+
+@dataclass
+class ToolResult:
+    """工具执行结果，回灌给模型作为 Observation。error 非空表示执行失败。"""
+    call_id: str
+    name: str
+    content: str
+    error: str = ""
+
+
+@runtime_checkable
+class Tool(Protocol):
+    """可被调用的工具。任何对象只要有 spec + invoke 就满足，不用继承本类。
+
+    invoke 必须幂等且无副作用地返回字符串：LLM 看到的是纯文本 Observation，
+    复杂对象要自己序列化成它读得懂的 JSON/文字。
+    """
+    spec: ToolSpec
+
+    def invoke(self, arguments: dict, *, tenant_id: str = "default") -> str: ...
+
+
+@dataclass
+class AgentStep:
+    """一步轨迹：记录 Thought/Action/Observation，用于调试、审计和前端展示。
+
+    to B 场景里 Agent 的「可解释性」是硬需求——用户会问「你为什么这么答」，
+    没有轨迹就只能答"模型说的"，出了问题无法追责。
+    """
+    kind: str          # thought / action / observation / final
+    content: str
+    tool_name: str = ""
+    arguments: dict = field(default_factory=dict)
+    elapsed_ms: float = 0.0
+
+
+@dataclass
+class AgentOutcome:
+    """Agent 一次运行的完整产物：答案 + 轨迹 + 工具结果 + 是否触及护栏。"""
+    answer: str
+    steps: list[AgentStep] = field(default_factory=list)
+    tool_results: list[ToolResult] = field(default_factory=list)
+    iterations: int = 0
+    hit_limit: bool = False     # 触发最大轮次护栏
+    elapsed_ms: float = 0.0
+
+
+@runtime_checkable
+class SessionStore(Protocol):
+    """多轮会话记忆。key 必须是 (tenant_id, session_id) 复合键——
+    否则 A 租户用 session_id=abc 能看到 B 租户的同名会话，这是越权漏洞。"""
+    def get(self, tenant_id: str, session_id: str) -> list[dict]: ...
+    def append(self, tenant_id: str, session_id: str, role: str, content: str) -> None: ...
+    def clear(self, tenant_id: str, session_id: str) -> None: ...

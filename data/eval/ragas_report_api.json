@@ -1,0 +1,515 @@
+{
+  "metrics": {
+    "faithfulness": 0.98,
+    "answer_relevancy": 0.94,
+    "context_precision": 0.72,
+    "context_recall": 0.86
+  },
+  "cases": [
+    {
+      "id": "Q01",
+      "question": "七天无理由退款的条件是什么？",
+      "answer": "七天无理由退款的条件是：自签收商品之日起七日内，商品保持完好的情况下，买家可申请无理由退款[2]。退款申请需在订单详情页面提交，审核通过后款项将在3-5个工作日内退回原支付账户[2]。此外，定制类商品、生鲜易腐商品、已拆封的个人护理用品、数字虚拟商品不支持七天无理由退款[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q02",
+      "question": "商品有质量问题多久内可以换货？",
+      "answer": "商品出现质量问题，买家可在签收后15日内申请换货，换货运费由卖家承担[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q03",
+      "question": "忘记密码如何重置？",
+      "answer": "在登录页点击“忘记密码”，输入注册手机号，接收验证码后即可重置；验证码有效期为 5 分钟[1]。",
+      "contexts": 2,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q04",
+      "question": "Pro 版每月有多少次 AI 问答额度？",
+      "answer": "Pro 版每月有 50000 次 AI 问答额度[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q05",
+      "question": "旗舰版价格是多少？",
+      "answer": "知识库中没有相关信息。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q06",
+      "question": "公司客服热线是多少？",
+      "answer": "知识库中没有相关信息。",
+      "contexts": 3,
+      "faithfulness": 0.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q07",
+      "question": "事假 3 天以上由谁审批？",
+      "answer": "事假 3 天以上需部门负责人审批[1][2]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q08",
+      "question": "预售商品什么时候发货？",
+      "answer": "预售商品以商品页面标注的发货时间为准[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q09",
+      "question": "Pro 版的 SLA 可用性承诺是多少？",
+      "answer": "Pro 版及以上提供 99.9% 可用性 SLA，故障响应时间 30 分钟内[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q10",
+      "question": "工作满 5 年有多少天年休假？",
+      "answer": "工作满 5 年有 20 天带薪年假[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q11",
+      "question": "公司团建去哪里玩？",
+      "answer": "知识库中没有相关信息。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q12",
+      "question": "如何申请出国留学奖学金？",
+      "answer": "知识库中没有相关信息。",
+      "contexts": 1,
+      "faithfulness": 1.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q13",
+      "question": "订单付款后多久内可以取消？",
+      "answer": "买家可在订单付款后 24 小时内申请取消订单[2]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q14",
+      "question": "取消订单后款项多久退回？",
+      "answer": "取消订单成功后，款项将在1-3个工作日内原路退回[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q15",
+      "question": "订单状态有哪几种？",
+      "answer": "订单状态包括：待付款、待发货、已发货、已完成、已取消五种[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q16",
+      "question": "发货前收货地址可以修改几次？",
+      "answer": "发货前收货地址可以修改一次[1][2]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q17",
+      "question": "七天无理由退款审核通过后多久到账？",
+      "answer": "退款审核通过后 3-5 个工作日到账[1][2]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q18",
+      "question": "哪些商品不支持七天无理由退款？",
+      "answer": "根据参考资料，不支持七天无理由退款的商品包括：定制类商品、生鲜易腐商品、已拆封的个人护理用品、数字虚拟商品[1]；定制商品、生鲜商品也不支持无理由退款[2]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q19",
+      "question": "标准配送一般多久送达？",
+      "answer": "标准配送一般在 2-5 个工作日送达[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q20",
+      "question": "偏远地区配送需要多久？",
+      "answer": "偏远地区配送可能需要 5-10 个工作日[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q21",
+      "question": "物流异常时买家可以怎么办？",
+      "answer": "物流异常时，买家可联系客服介入处理[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q22",
+      "question": "忘记密码验证码有效期多久？",
+      "answer": "验证码有效期为 5 分钟[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q23",
+      "question": "一个手机号能注册几个账号？",
+      "answer": "一个手机号只能注册一个账号；如需多个账号，请使用不同的手机号注册[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q24",
+      "question": "物流信息更新有多少延迟？",
+      "answer": "物流信息更新可能有 2-4 小时延迟[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q25",
+      "question": "现货商品多久发货？",
+      "answer": "现货商品在付款后48小时内发货[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q26",
+      "question": "预售商品什么时候发货？",
+      "answer": "预售商品以商品页面标注的发货时间为准[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q27",
+      "question": "支持哪些支付方式？",
+      "answer": "支持微信支付、支付宝、银联在线支付；企业客户可申请对公转账，需联系商务开通[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q28",
+      "question": "企业客户怎么申请对公转账？",
+      "answer": "企业客户可申请对公转账，需联系商务开通[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q29",
+      "question": "基础版每月有多少次 AI 问答额度？",
+      "answer": "基础版每月有 5000 次 AI 问答额度[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q30",
+      "question": "旗舰版支持多少知识库文档？",
+      "answer": "旗舰版的知识库文档数不限[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q31",
+      "question": "哪个版本支持工单系统？",
+      "answer": "根据参考资料，专业版和旗舰版支持工单系统，基础版不支持[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q32",
+      "question": "基础版支持几个渠道接入？",
+      "answer": "基础版支持1个渠道接入[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q33",
+      "question": "Pro 版的价格是多少？",
+      "answer": "Pro 版的价格是 1299 元/月[3]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q34",
+      "question": "系统支持哪些浏览器？",
+      "answer": "系统支持的浏览器包括：Chrome 90+、Edge 90+、Safari 14+[3]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q35",
+      "question": "服务端需要什么运行环境？",
+      "answer": "服务端需要 Java 11+ 或 Python 3.8+[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q36",
+      "question": "支持哪些数据库？",
+      "answer": "支持 MySQL 5.7+ 或 PostgreSQL 12+[3]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q37",
+      "question": "星云智能客服 Pro 面向什么场景？",
+      "answer": "星云智能客服 Pro 是面向电商企业的 AI 客服系统，支持全渠道消息聚合、智能问答和人工协同[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q38",
+      "question": "工作时间是什么？",
+      "answer": "工作时间：周一至周五 9:00-18:00，午休 12:00-13:30；弹性工作制可在 8:30-10:00 之间上班，对应 17:30-19:00 下班[2]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q39",
+      "question": "弹性工作制的上下班时间范围？",
+      "answer": "弹性工作制可在 8:30-10:00 之间上班，对应 17:30-19:00 下班[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q40",
+      "question": "事假 3 天以内由谁审批？",
+      "answer": "事假 3 天以内由直属主管审批[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q41",
+      "question": "请假需要在哪里提交申请？",
+      "answer": "请假需提前在 OA 系统提交申请[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q42",
+      "question": "五险一金按什么基数缴纳？",
+      "answer": "五险一金按全额工资缴纳[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q43",
+      "question": "工作满 5 年有多少天年休假？",
+      "answer": "工作满 5 年有 20 天带薪年假[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q44",
+      "question": "团队建设经费标准是每人每年多少？",
+      "answer": "团队建设经费标准是每人每年 2000 元[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q45",
+      "question": "公司提供哪些福利？",
+      "answer": "公司提供的福利包括：五险一金按全额工资缴纳；每年15天带薪年假，工作满5年增加到20天；年度体检、节日福利、团队建设经费每人每年2000元[2]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q46",
+      "question": "质量问题多久内可以换货？",
+      "answer": "商品出现质量问题，买家可在签收后 15 日内申请换货，换货运费由卖家承担[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q47",
+      "question": "换货的运费由谁承担？",
+      "answer": "换货运费由卖家承担[1]。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 1.0,
+      "context_recall": 1.0
+    },
+    {
+      "id": "Q48",
+      "question": "公司的年度利润率是多少？",
+      "answer": "知识库中没有相关信息。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q49",
+      "question": "如何申请出国交流项目？",
+      "answer": "知识库中没有相关信息。",
+      "contexts": 1,
+      "faithfulness": 1.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q50",
+      "question": "CEO 的手机号是多少？",
+      "answer": "知识库中没有相关信息。",
+      "contexts": 3,
+      "faithfulness": 1.0,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    }
+  ],
+  "case_count": 50,
+  "elapsed_ms": 219288.7,
+  "answer_llm": "api-deepseek-chat",
+  "judge": "api",
+  "generated_at": "2026-11-24T16:02:18"
+}

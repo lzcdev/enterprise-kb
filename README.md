@@ -13,6 +13,8 @@
 - **[docs/ROLLOUT.md](docs/ROLLOUT.md)** — 生产级改造执行手册：五波次串行步骤、每步验收命令、资源需求总表（哪些要 key/工具）
 - **[docs/DEPLOY_GUIDE.md](docs/DEPLOY_GUIDE.md)** — 部署入门：五种部署方式对比、访问链路、PaaS 与云主机+Docker 两条可照抄的上线路线
 - **[docs/EVAL.md](docs/EVAL.md)** — 评测集与回归门禁：AI 系统怎么验证效果、怎么做到不越改越差（含面试话术）
+- **[docs/FRONTEND.md](docs/FRONTEND.md)** — Vue3 管理后台：页面功能、SSE 流式解析、JWT 边界、前后端联调与部署
+- **[docs/AGENT.md](docs/AGENT.md)** — Agent 层：Function Calling、ReAct 循环、护栏、会话记忆（含四个官方定义与面试话术）
 - **[docs/RELEASE.md](docs/RELEASE.md)** — CI/CD 与灰度蓝绿：流水线卡点、五步切流、护栏、workflow 配置与诚实边界
 
 ## 核心设计：可平滑升级的三层架构
@@ -52,6 +54,12 @@
       **哈希 0.50 → Qwen3 0.75（+0.25）**。见 [docs/ROLLOUT.md](docs/ROLLOUT.md)
 - [x] CI/CD 与灰度蓝绿：GitHub Actions 四道卡点 + 分支保护门禁（已实测拦截）、
       状态机切流与秒级回滚。见 [docs/RELEASE.md](docs/RELEASE.md)
+- [x] 波次 3 真 LLM 评测：SSE 流式问答、手写 RAGAS 四指标 + LLM-judge，
+      50 题真模型评测实测 0.98/0.94/0.72/0.86。见 [docs/EVAL.md](docs/EVAL.md)
+- [x] Vue3 管理后台：登录/知识库文档管理/流式问答工作台/租户配置/效果看板，
+      后端补齐上传/删除/反馈/评测接口，单端口托管。见 [docs/FRONTEND.md](docs/FRONTEND.md)
+- [x] Agent 层：RAG 降级为工具、Function Calling 双实现（原生 + 零 key 规则）、
+      ReAct 循环 + 轮次护栏、会话记忆（租户隔离）、轨迹可视化工作台。见 [docs/AGENT.md](docs/AGENT.md)
 
 ## 快速开始
 
@@ -59,8 +67,12 @@
 # ★ 一键本地验证：7 层全链路（配置/解析/检索/生成/API/评测门禁/测试）
 .venv/bin/python scripts/verify_local.py
 
-# 全量单元测试（75 项）
+# 全量单元测试（104 项）
 .venv/bin/python -m pytest -q
+
+# 前端控制台：后端 + Vite 双终端启动（详见 docs/FRONTEND.md）
+.venv/bin/python -m uvicorn app.api.main:app
+cd frontend && npm install && npm run dev   # http://127.0.0.1:5173
 
 # 蓝绿发布五步演示（影子读/灰度分流/切流/回滚）
 .venv/bin/python scripts/show_release.py
@@ -100,7 +112,7 @@ HF_ENDPOINT=https://hf-mirror.com .venv/bin/python scripts/migrate_qwen3.py --qu
 
 - **诚实默认**：`config.py` 默认 prototype 档（pymupdf/哈希/内存/mock），名义档位与实际后端一致，开箱可跑；`validate_runtime()` 启动时自检档位一致性与依赖齐全。
 - **部署物料**：`Dockerfile`（API 容器，非 root + 健康检查）+ `deploy/docker-compose.yml`（postgres/redis/chroma/minio/api）+ `deploy/schema.sql`（租户表，PG 首次启动自动建表）。
-- **评测门禁**：`data/eval/golden.json` 12 条标注集 + `app/eval/` 确定性指标与回归门禁。见 [docs/EVAL.md](docs/EVAL.md)。
+- **评测门禁**：`data/eval/golden.json` 50 条标注集 + `app/eval/` 手写 RAGAS 四指标与回归门禁（真 judge 基线 0.98/0.94/0.72/0.86）。见 [docs/EVAL.md](docs/EVAL.md)。
 - **CI/CD**：`.github/workflows/ci.yml` 四道卡点（编译/测试/全链路验证/评测门禁），PR 合并前自动拦退化。
 - **灰度蓝绿**：`app/release/` 状态机 + `scripts/release_cli.py`，确定性租户分流、步长护栏、原子切流、秒级回滚；CD workflow 手动触发。见 [docs/RELEASE.md](docs/RELEASE.md)。
 

@@ -1,0 +1,514 @@
+{
+  "metrics": {
+    "faithfulness": 0.0,
+    "answer_relevancy": 0.0,
+    "context_precision": 0.0,
+    "context_recall": 0.0
+  },
+  "cases": [
+    {
+      "id": "Q01",
+      "question": "七天无理由退款的条件是什么？",
+      "answer": "[星云科技产品手册 > 第二章 退款政策 > 2.1 七天无理由退款] 自签收商品之日起七日内，商品保持完好的情况下，买家可申请无理由退款。[1]",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q02",
+      "question": "商品有质量问题多久内可以换货？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q03",
+      "question": "忘记密码如何重置？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q04",
+      "question": "Pro 版每月有多少次 AI 问答额度？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q05",
+      "question": "旗舰版价格是多少？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q06",
+      "question": "公司客服热线是多少？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q07",
+      "question": "事假 3 天以上由谁审批？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q08",
+      "question": "预售商品什么时候发货？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q09",
+      "question": "Pro 版的 SLA 可用性承诺是多少？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q10",
+      "question": "工作满 5 年有多少天年休假？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q11",
+      "question": "公司团建去哪里玩？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q12",
+      "question": "如何申请出国留学奖学金？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q13",
+      "question": "订单付款后多久内可以取消？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q14",
+      "question": "取消订单后款项多久退回？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q15",
+      "question": "订单状态有哪几种？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q16",
+      "question": "发货前收货地址可以修改几次？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q17",
+      "question": "七天无理由退款审核通过后多久到账？",
+      "answer": "[星云科技产品手册 > 第二章 退款政策 > 2.1 七天无理由退款] 自签收商品之日起七日内，商品保持完好的情况下，买家可申请无理由退款。[1]",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q18",
+      "question": "哪些商品不支持七天无理由退款？",
+      "answer": "[星云科技产品手册 > 第二章 退款政策 > 2.1 七天无理由退款] 自签收商品之日起七日内，商品保持完好的情况下，买家可申请无理由退款。[2]",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q19",
+      "question": "标准配送一般多久送达？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q20",
+      "question": "偏远地区配送需要多久？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q21",
+      "question": "物流异常时买家可以怎么办？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q22",
+      "question": "忘记密码验证码有效期多久？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q23",
+      "question": "一个手机号能注册几个账号？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q24",
+      "question": "物流信息更新有多少延迟？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q25",
+      "question": "现货商品多久发货？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q26",
+      "question": "预售商品什么时候发货？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q27",
+      "question": "支持哪些支付方式？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q28",
+      "question": "企业客户怎么申请对公转账？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q29",
+      "question": "基础版每月有多少次 AI 问答额度？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q30",
+      "question": "旗舰版支持多少知识库文档？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q31",
+      "question": "哪个版本支持工单系统？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q32",
+      "question": "基础版支持几个渠道接入？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q33",
+      "question": "Pro 版的价格是多少？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q34",
+      "question": "系统支持哪些浏览器？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q35",
+      "question": "服务端需要什么运行环境？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q36",
+      "question": "支持哪些数据库？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q37",
+      "question": "星云智能客服 Pro 面向什么场景？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q38",
+      "question": "工作时间是什么？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q39",
+      "question": "弹性工作制的上下班时间范围？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q40",
+      "question": "事假 3 天以内由谁审批？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q41",
+      "question": "请假需要在哪里提交申请？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q42",
+      "question": "五险一金按什么基数缴纳？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q43",
+      "question": "工作满 5 年有多少天年休假？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q44",
+      "question": "团队建设经费标准是每人每年多少？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q45",
+      "question": "公司提供哪些福利？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q46",
+      "question": "质量问题多久内可以换货？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q47",
+      "question": "换货的运费由谁承担？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q48",
+      "question": "公司的年度利润率是多少？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q49",
+      "question": "如何申请出国交流项目？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    },
+    {
+      "id": "Q50",
+      "question": "CEO 的手机号是多少？",
+      "answer": "知识库中没有相关信息，无法回答该问题。",
+      "contexts": 5,
+      "faithfulness": 0.0,
+      "answer_relevancy": 0.0,
+      "context_precision": 0.0,
+      "context_recall": 0.0
+    }
+  ],
+  "case_count": 50,
+  "elapsed_ms": 56.3,
+  "judge": "mock",
+  "generated_at": "2026-11-24T15:47:00"
+}
