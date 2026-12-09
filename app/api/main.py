@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -468,18 +468,31 @@ def eval_report(identity: TokenPayload = Depends(get_current_tenant)):
 # 放在所有 API 路由之后——StaticFiles 的 html=True 会兜底所有未匹配路径，
 # 若放在前面会把 /ask 这些接口也当静态文件返回 index.html（真实的路由顺序坑）。
 _FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
-if _FRONTEND_DIST.exists() and (_FRONTEND_DIST / "index.html").exists():
+_FRONTEND_BUILT = _FRONTEND_DIST.exists() and (_FRONTEND_DIST / "index.html").exists()
+if _FRONTEND_BUILT:
     app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
 
-    @app.get("/{spa_path:path}", include_in_schema=False)
-    def serve_spa(spa_path: str):
-        """SPA fallback：/chat、/documents 等前端路由都回 index.html，
-        由 Vue Router 决定渲染哪个页面。API 路由已在上面注册，不会被兜底。"""
-        target = _FRONTEND_DIST / spa_path
-        # 防目录穿越：解析后的路径必须仍在 dist 内
-        if spa_path and target.is_file() and _FRONTEND_DIST in target.resolve().parents:
-            return FileResponse(target)
-        return FileResponse(_FRONTEND_DIST / "index.html")
+
+@app.get("/{spa_path:path}", include_in_schema=False)
+def serve_spa(spa_path: str):
+    """SPA fallback：/chat、/documents 等前端路由都回 index.html，
+    由 Vue Router 决定渲染哪个页面。API 路由已在上面注册，不会被兜底。
+
+    路由本身始终注册，与 dist 是否存在无关：CI 干净检出或未构建前端时
+    返回一个说明页（200 text/html），而不是 404。这样本地与 CI 路由表
+    一致，避免"本地有 dist 才通过"的环境依赖测试。
+    """
+    if not _FRONTEND_BUILT:
+        return HTMLResponse(
+            "<!doctype html><html><body><h1>前端未构建</h1>"
+            "<p>请先执行 <code>cd frontend &amp;&amp; npm run build</code>。</p>"
+            "</body></html>"
+        )
+    target = _FRONTEND_DIST / spa_path
+    # 防目录穿越：解析后的路径必须仍在 dist 内
+    if spa_path and target.is_file() and _FRONTEND_DIST in target.resolve().parents:
+        return FileResponse(target)
+    return FileResponse(_FRONTEND_DIST / "index.html")
 
 
 # ===== 租户异常 → HTTP 状态码映射：不同拒绝原因给前端不同语义 =====
