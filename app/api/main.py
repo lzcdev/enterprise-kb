@@ -14,15 +14,20 @@
 - 输入校验：长度 + 疑似注入检测。
 - 每个请求生成 trace_id，全链路日志可串联。
 """
+import json
 import os
+from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.agent.factory import build_agent
 from app.config import settings
 from app.models import Answer, Question
+from app.services.document_service import DocumentService, DocumentStore
 from app.observability.tracing import get_trace_id, log_event, new_trace_id
 from app.rag_service import RAGService
 from app.security.auth import TokenError, TokenPayload, issue_token, verify_token
@@ -47,6 +52,45 @@ DEMO_TOKEN_ISSUER = os.getenv("DEMO_TOKEN_ISSUER", "true").lower() not in ("fals
 # 服务单例：避免每个请求重建 embedder/store（生产用依赖注入 + 连接池）
 # enforce_tenant=True：外部 HTTP 请求是不可信输入，必须强制校验租户身份
 _service = RAGService(enforce_tenant=True)
+# Agent 复用同一个 RAGService 实例（也就复用了它的索引/租户校验）。
+# 单例是刻意的：会话记忆必须在进程内跨请求存活，否则"多轮"无从谈起。
+_agent = build_agent(_service)
+
+# 文档管理服务：元数据默认落 data/uploads/documents.json（轻量持久化）；
+# 与 RAGService 共享同一个 retriever 实例，上传的向量才进当前服务的库。
+_doc_store = DocumentStore(persist_path=settings.DATA_DIR / "uploads" / "documents.json")
+_doc_service = DocumentService(
+    retriever=_service.retriever, registry=_service.registry, store=_doc_store)
+
+
+# ===== 反馈存储：用户点"有用/没用"落到本地 JSON，供评测看板统计 =====
+class FeedbackRecord(BaseModel):
+    question: str
+    answer: str
+    useful: bool
+    sources: list[dict] = []
+    trace_id: str = ""
+
+
+_FEEDBACK_PATH = settings.DATA_DIR / "eval" / "feedback.jsonl"
+
+
+def _append_feedback(record: FeedbackRecord) -> None:
+    _FEEDBACK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(_FEEDBACK_PATH, "a", encoding="utf-8") as fh:
+        fh.write(record.model_dump_json() + "\n")
+
+
+def _read_feedback() -> list[dict]:
+    if not _FEEDBACK_PATH.exists():
+        return []
+    out = []
+    for line in _FEEDBACK_PATH.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue  # 单行损坏不影响整批
+    return out
 
 
 @app.middleware("http")
@@ -56,6 +100,28 @@ async def trace_middleware(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Trace-Id"] = tid
     return response
+
+
+@app.middleware("http")
+async def strip_api_prefix(request: Request, call_next):
+    """统一前端的 /api 前缀：让开发态与生产态共用一套路由。
+
+    为什么必须做：
+    - 前端 axios/fetch 的 baseURL 写死为 /api（见 client.ts / chat.ts）；
+    - 开发态 Vite proxy 会 rewrite 掉 /api，后端收到裸路径；
+    - 生产态 FastAPI 同源托管 dist，没有 proxy，请求带 /api 直达后端。
+    若不归一化，生产态的 /api/auth/token 会被 SPA 的 GET 兜底匹配成 405，
+    /api/health 会返回 index.html（text/html）导致前端 JSON 解析崩溃——
+    这就是"点击登录报 Method not allowed"的根因之一。
+
+    实现上直接改 ASGI scope 的 path（路由匹配用的就是它），raw_path 不影响路由。
+    注意本中间件注册在 trace_middleware 之后，Starlette 后注册者先执行，
+    因此 trace 日志里记录的也是归一化后的路径。
+    """
+    path = request.scope.get("path", "")
+    if path.startswith("/api/"):
+        request.scope["path"] = path[4:]  # /api/auth/token -> /auth/token
+    return await call_next(request)
 
 
 def bootstrap_demo_index() -> int:
@@ -174,6 +240,122 @@ def ask(question: Question, identity: TokenPayload = Depends(get_current_tenant)
     return answer
 
 
+@app.post("/ask/stream")
+def ask_stream(question: Question, identity: TokenPayload = Depends(get_current_tenant)):
+    """流式问答：POST /ask/stream，返回 SSE 事件流。
+
+    SSE 事件格式（前端用 EventSource 或 fetch 读流）：
+        data: {"delta": "根据"}       ← 文本片段，逐字推送
+        data: {"delta": "政策..."}
+        data: {"event": "done", "sources": [...], "elapsed_ms": 1234}
+        data: [DONE]                   ← 流结束标记
+
+    为什么用 SSE 而不是 WebSocket：问答是单向流（服务端推、客户端收），
+    SSE 基于 HTTP、能穿透普通代理和 CDN，实现和运维成本都更低。
+    真正的双向对话（语音实时打断）才需要 WebSocket。
+
+    注意：鉴权、输入校验、租户身份来源与 /ask 完全一致——流式只是输出方式不同，
+    不能成为绕过安全闸门的后门。
+    """
+    import json
+
+    try:
+        q = validate_question(question.question)
+    except ValidationError as exc:
+        log_event("input_rejected", tenant_id=identity.tenant_id, reason=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def event_generator():
+        try:
+            for piece in _service.answer_stream(q, tenant_id=identity.tenant_id,
+                                                top_k=question.top_k):
+                if isinstance(piece, dict) and "__sources__" in piece:
+                    # 最后一段：携带引用溯源与总耗时
+                    yield "data: " + json.dumps({
+                        "event": "done",
+                        "sources": piece["__sources__"],
+                        "elapsed_ms": round(piece["__elapsed_ms__"], 1),
+                    }, ensure_ascii=False) + "\n\n"
+                else:
+                    yield "data: " + json.dumps(
+                        {"delta": piece}, ensure_ascii=False) + "\n\n"
+            yield "data: [DONE]\n\n"
+        except Exception as exc:
+            # 流已经开始，HTTP 状态码改不了了，只能在流内发 error 事件
+            log_event("stream_error", tenant_id=identity.tenant_id, error=str(exc))
+            yield "data: " + json.dumps(
+                {"event": "error", "message": "生成过程中出错"},
+                ensure_ascii=False) + "\n\n"
+
+    from fastapi.responses import StreamingResponse
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",       # 代理别缓存流式响应
+            "X-Accel-Buffering": "no",         # nginx 别缓冲，否则首字延迟被吃掉
+        },
+    )
+
+
+# ===== Agent 接口：ReAct 循环 + 工具调用 + 多轮会话 =====
+class AgentRequest(BaseModel):
+    """Agent 请求。session_id 可选：不传就是单轮，传了就有记忆。
+
+    注意 tenant_id 不在这里——身份只从 JWT 取。session_id 只是会话句柄，
+    即使客户端故意传别人的 session_id，SessionStore 的复合键也保证取不到对方数据。
+    """
+    question: str
+    session_id: Optional[str] = None
+
+
+@app.post("/agent/chat")
+def agent_chat(req: AgentRequest, identity: TokenPayload = Depends(get_current_tenant)):
+    """Agent 对话：返回答案 + 完整轨迹（Thought/Action/Observation）。
+
+    与 /ask 的区别：/ask 是固定流水线（快、可预测），/agent/chat 让模型自己
+    决定调什么工具、几轮收敛（灵活、可解释，但慢且贵）。两者并存，按场景选。
+    """
+    try:
+        q = validate_question(req.question)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    out = _agent.run(q, tenant_id=identity.tenant_id, session_id=req.session_id)
+    log_event("agent_chat", tenant_id=identity.tenant_id,
+              iterations=out.iterations, hit_limit=out.hit_limit,
+              tools=[s.tool_name for s in out.steps if s.kind == "action"])
+    return {
+        "answer": out.answer,
+        "session_id": req.session_id,
+        "iterations": out.iterations,
+        "hit_limit": out.hit_limit,
+        "elapsed_ms": round(out.elapsed_ms, 2),
+        "steps": [
+            {"kind": s.kind, "content": s.content, "tool_name": s.tool_name,
+             "arguments": s.arguments, "elapsed_ms": round(s.elapsed_ms, 2)}
+            for s in out.steps
+        ],
+    }
+
+
+@app.delete("/agent/session/{session_id}")
+def agent_clear_session(session_id: str,
+                        identity: TokenPayload = Depends(get_current_tenant)):
+    """清空会话。只清当前租户名下那一份——复合键天然隔离。"""
+    _agent.sessions.clear(identity.tenant_id, session_id)
+    return {"ok": True}
+
+
+@app.get("/agent/tools")
+def agent_tools(identity: TokenPayload = Depends(get_current_tenant)):
+    """列出当前 Agent 可用的工具说明书——前端可据此渲染"能力清单"。"""
+    return {"tools": [
+        {"name": s.name, "description": s.description, "parameters": s.parameters}
+        for s in _agent.registry.specs()
+    ]}
+
+
 @app.get("/tenants")
 def list_tenants(identity: TokenPayload = Depends(require_admin)):
     """管理接口：列出已注册租户（需 admin token）。"""
@@ -189,6 +371,128 @@ def tenant_config(tenant_id: str, source_type: str = "pdf",
     """
     cfg = _service.registry.resolve_config(tenant_id, source_type=source_type)
     return {**cfg.as_dict(), "sources": cfg.sources}
+
+
+# ===== 文档管理接口：前端"知识库"页面用 =====
+@app.get("/documents/stats")
+def document_stats(identity: TokenPayload = Depends(get_current_tenant)):
+    """知识库概览（文档数/chunk数/当前模型）。租户身份来自 JWT。"""
+    return _doc_service.stats(identity.tenant_id)
+
+
+@app.get("/documents")
+def list_documents(identity: TokenPayload = Depends(get_current_tenant)):
+    """列出当前租户的文档。前端只传 token，不传 tenant_id —— 无法越权查别人。"""
+    docs = _doc_service.list_documents(identity.tenant_id)
+    return {"documents": [d.__dict__ for d in docs]}
+
+
+@app.post("/documents/upload", status_code=201)
+async def upload_document(file: UploadFile = File(...),
+                          identity: TokenPayload = Depends(get_current_tenant)):
+    """上传文档：multipart/form-data，字段名为 file。
+
+    异步读取文件内容（UploadFile.read 是 async）后交给同步业务层。
+    租户身份来自 token，前端改 body 无效。返回 201 + 文档元数据（含 chunk 数）。
+    """
+    content = await file.read()
+    try:
+        info = _doc_service.upload(identity.tenant_id, file.filename or "unnamed", content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    log_event("document_upload", tenant_id=identity.tenant_id,
+              doc_id=info.doc_id, chunks=info.chunk_count, status=info.status)
+    return info.__dict__
+
+
+@app.delete("/documents/{doc_id}")
+def delete_document(doc_id: str, identity: TokenPayload = Depends(get_current_tenant)):
+    """删除文档及其向量。只能删自己租户的（doc_id 查不到就 404）。"""
+    if not _doc_service.delete(identity.tenant_id, doc_id):
+        raise HTTPException(status_code=404, detail="文档不存在")
+    log_event("document_delete", tenant_id=identity.tenant_id, doc_id=doc_id)
+    return {"deleted": doc_id}
+
+
+@app.post("/feedback", status_code=201)
+def submit_feedback(fb: FeedbackRecord,
+                    identity: TokenPayload = Depends(get_current_tenant)):
+    """答案反馈：前端"有用/没用"按钮。落 JSONL 供评测看板统计。
+
+    生产应写数据库并按租户隔离查询；这里写入时把 tenant_id 一起记下，
+    读取统计时也按当前租户过滤，避免把别的租户反馈混进来看板。
+    """
+    if not fb.question or len(fb.question) > 1000:
+        raise HTTPException(status_code=400, detail="问题内容不合法")
+    # tenant_id 从 token 注入，不信客户端传来的字段 —— 与问答接口同一条信任边界
+    payload = {**fb.model_dump(), "tenant_id": identity.tenant_id}
+    _FEEDBACK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(_FEEDBACK_PATH, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    log_event("feedback", tenant_id=identity.tenant_id, useful=fb.useful,
+              trace_id=fb.trace_id)
+    return {"ok": True}
+
+
+@app.get("/feedback/stats")
+def feedback_stats(identity: TokenPayload = Depends(get_current_tenant)):
+    """反馈看板：当前租户的有用率与最近记录（评测闭环的线上信号）。"""
+    records = [r for r in _read_feedback() if r.get("tenant_id") == identity.tenant_id]
+    total = len(records)
+    useful = sum(1 for r in records if r.get("useful"))
+    return {
+        "total": total,
+        "useful": useful,
+        "useful_rate": round(useful / total, 4) if total else 0.0,
+        "recent": records[-20:][::-1],
+    }
+
+
+@app.get("/eval/report")
+def eval_report(identity: TokenPayload = Depends(get_current_tenant)):
+    """RAGAS 评测报告：前端看板展示四指标趋势（读磁盘上已生成的报告）。"""
+    report_path = settings.DATA_DIR / "eval" / "ragas_report_api.json"
+    if not report_path.exists():
+        return {"available": False, "metrics": {}}
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    return {
+        "available": True,
+        "metrics": data.get("metrics", {}),
+        "case_count": data.get("case_count", 0),
+        "judge": data.get("judge", ""),
+        "generated_at": data.get("generated_at", ""),
+    }
+
+
+# ===== 前端静态资源托管：生产构建后单端口访问 =====
+# 放在所有 API 路由之后——StaticFiles 的 html=True 会兜底所有未匹配路径，
+# 若放在前面会把 /ask 这些接口也当静态文件返回 index.html（真实的路由顺序坑）。
+_FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+_FRONTEND_BUILT = _FRONTEND_DIST.exists() and (_FRONTEND_DIST / "index.html").exists()
+if _FRONTEND_BUILT:
+    app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
+
+
+@app.get("/{spa_path:path}", include_in_schema=False)
+def serve_spa(spa_path: str):
+    """SPA fallback：/chat、/documents 等前端路由都回 index.html，
+    由 Vue Router 决定渲染哪个页面。API 路由已在上面注册，不会被兜底。
+
+    路由本身始终注册，与 dist 是否存在无关：CI 干净检出或未构建前端时
+    返回一个说明页（200 text/html），而不是 404。这样本地与 CI 路由表
+    一致，避免"本地有 dist 才通过"的环境依赖测试。
+    """
+    if not _FRONTEND_BUILT:
+        return HTMLResponse(
+            "<!doctype html><html><body><h1>前端未构建</h1>"
+            "<p>请先执行 <code>cd frontend &amp;&amp; npm run build</code>。</p>"
+            "</body></html>"
+        )
+    target = _FRONTEND_DIST / spa_path
+    # 防目录穿越：解析后的路径必须仍在 dist 内
+    if spa_path and target.is_file() and _FRONTEND_DIST in target.resolve().parents:
+        return FileResponse(target)
+    return FileResponse(_FRONTEND_DIST / "index.html")
 
 
 # ===== 租户异常 → HTTP 状态码映射：不同拒绝原因给前端不同语义 =====

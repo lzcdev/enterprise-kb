@@ -1,0 +1,320 @@
+/* ==========================================================================
+   全局设计系统 (Design System)
+   --------------------------------------------------------------------------
+   目标：一套 token 驱动的设计语言，所有页面共用，避免每个组件各写一套颜色
+   和间距。改主题只需动 :root，全站统一生效——这也是组件库的正确用法。
+   ========================================================================== */
+
+:root {
+  /* ---- 品牌色阶：主色用靛蓝，辅助渐变到紫，现代 SaaS 常见配色 ---- */
+  --kb-brand-50:  #eef2ff;
+  --kb-brand-100: #e0e7ff;
+  --kb-brand-200: #c7d2fe;
+  --kb-brand-500: #6366f1;
+  --kb-brand-600: #4f46e5;
+  --kb-brand-700: #4338ca;
+  --kb-accent:    #a855f7;
+
+  /* ---- 语义色 ---- */
+  --kb-success: #10b981;
+  --kb-warning: #f59e0b;
+  --kb-danger:  #ef4444;
+  --kb-info:    #0ea5e9;
+
+  /* ---- 中性色阶 ---- */
+  --kb-bg:           #f8fafc;
+  --kb-surface:      #ffffff;
+  --kb-surface-soft: #f1f5f9;
+  --kb-border:       #e2e8f0;
+  --kb-border-light: #eef2f6;
+  --kb-text:         #0f172a;
+  --kb-text-regular: #334155;
+  --kb-text-muted:   #64748b;
+  --kb-text-faint:   #94a3b8;
+
+  /* ---- 侧边栏深色主题 ---- */
+  --kb-side-bg:      #0f172a;
+  --kb-side-bg-deep: #020617;
+  --kb-side-text:    #94a3b8;
+  --kb-side-active:  #ffffff;
+
+  /* ---- 圆角 / 阴影 / 间距 ---- */
+  --kb-radius-sm: 8px;
+  --kb-radius:    12px;
+  --kb-radius-lg: 16px;
+  --kb-radius-xl: 20px;
+  --kb-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --kb-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --kb-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06), 0 2px 4px rgba(15, 23, 42, 0.04);
+  --kb-shadow-lg: 0 12px 28px rgba(15, 23, 42, 0.10), 0 4px 8px rgba(15, 23, 42, 0.04);
+  --kb-shadow-glow: 0 8px 24px rgba(99, 102, 241, 0.22);
+  --kb-gradient-brand: linear-gradient(135deg, var(--kb-brand-600) 0%, var(--kb-accent) 100%);
+
+  /* ---- 动效 ---- */
+  --kb-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --kb-transition: 0.2s var(--kb-ease);
+
+  /* ---- 覆盖 Element Plus 主题变量：让组件库融入设计系统 ---- */
+  --el-color-primary: var(--kb-brand-600);
+  --el-color-primary-light-3: #818cf8;
+  --el-color-primary-light-5: #a5b4fc;
+  --el-color-primary-light-7: #c7d2fe;
+  --el-color-primary-light-8: #dbeafe;
+  --el-color-primary-light-9: var(--kb-brand-50);
+  --el-color-primary-dark-2: var(--kb-brand-700);
+  --el-color-success: var(--kb-success);
+  --el-color-warning: var(--kb-warning);
+  --el-color-danger:  var(--kb-danger);
+  --el-color-info:    var(--kb-text-muted);
+  --el-text-color-primary: var(--kb-text);
+  --el-text-color-regular: var(--kb-text-regular);
+  --el-text-color-placeholder: var(--kb-text-faint);
+  --el-border-color: var(--kb-border);
+  --el-border-color-light: var(--kb-border-light);
+  --el-border-radius-base: var(--kb-radius-sm);
+  --el-border-radius-small: 6px;
+  --el-bg-color: var(--kb-surface);
+  --el-bg-color-page: var(--kb-bg);
+  --el-fill-color-light: var(--kb-surface-soft);
+  --el-box-shadow-light: var(--kb-shadow-sm);
+  --el-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: var(--el-font-family);
+  color: var(--kb-text);
+  background: var(--kb-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 全局滚动条：细一点，符合现代审美 */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: #94a3b8; background-clip: content-box; }
+
+a { color: inherit; text-decoration: none; }
+
+/* ==========================================================================
+   通用页面骨架
+   ========================================================================== */
+.page {
+  padding: 28px 32px 40px;
+  max-width: 1400px;
+  margin: 0 auto;
+  animation: page-in 0.24s var(--kb-ease);
+}
+
+/* 只做位移不做透明度：即便截屏/弱设备停在中间帧，内容也完全可读 */
+@keyframes page-in {
+  from { transform: translateY(8px); }
+  to   { transform: translateY(0); }
+}
+
+/* 尊重系统"减少动画"偏好；同时避免截图/无头浏览器停在动画中间导致内容半透明 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.page-title {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0;
+  color: var(--kb-text);
+}
+
+.page-subtitle {
+  color: var(--kb-text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 6px 0 0;
+}
+
+.muted { color: var(--kb-text-muted); font-size: 13px; }
+.text-faint { color: var(--kb-text-faint); }
+.mono { font-family: 'SF Mono', 'JetBrains Mono', Consolas, monospace; }
+
+/* ==========================================================================
+   卡片：去掉 Element Plus 默认边框感，用柔和阴影 + hover 抬升
+   ========================================================================== */
+.kb-card {
+  background: var(--kb-surface);
+  border: 1px solid var(--kb-border-light);
+  border-radius: var(--kb-radius-lg);
+  box-shadow: var(--kb-shadow-sm);
+  transition: box-shadow var(--kb-transition), transform var(--kb-transition);
+}
+.kb-card-hover:hover {
+  box-shadow: var(--kb-shadow-md);
+  transform: translateY(-2px);
+}
+
+/* Element Plus 卡片统一去硬边、加圆角 */
+.el-card {
+  border: 1px solid var(--kb-border-light) !important;
+  border-radius: var(--kb-radius-lg) !important;
+  box-shadow: var(--kb-shadow-sm) !important;
+}
+.el-card__header {
+  border-bottom: 1px solid var(--kb-border-light) !important;
+  padding: 16px 20px !important;
+  font-weight: 600;
+}
+.el-card__body { padding: 20px !important; }
+
+/* 统计卡：数字突出 + 色彩点缀 */
+.stat-card {
+  position: relative;
+  overflow: hidden;
+  padding: 20px 22px;
+}
+.stat-card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+  background: var(--stat-accent, var(--kb-brand-500));
+  opacity: 0.85;
+}
+.stat-card .stat-label {
+  color: var(--kb-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.stat-card .stat-value {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  margin-top: 10px;
+  line-height: 1.1;
+  color: var(--kb-text);
+}
+.stat-card .stat-value-sm {
+  font-size: 16px;
+  font-weight: 600;
+  margin-top: 12px;
+  word-break: break-all;
+  font-family: 'SF Mono', Consolas, monospace;
+}
+.stat-icon {
+  position: absolute;
+  right: 18px;
+  top: 18px;
+  width: 38px; height: 38px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  background: var(--kb-brand-50);
+  color: var(--stat-accent, var(--kb-brand-600));
+}
+
+/* ==========================================================================
+   对话气泡
+   ========================================================================== */
+.chat-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px 28px;
+  scroll-behavior: smooth;
+}
+
+.chat-row { display: flex; gap: 12px; margin-bottom: 22px; align-items: flex-start; }
+.chat-row.user { flex-direction: row-reverse; }
+
+.bubble {
+  max-width: min(760px, 78%);
+  padding: 14px 18px;
+  border-radius: var(--kb-radius-lg);
+  line-height: 1.75;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 14px;
+  box-shadow: var(--kb-shadow-xs);
+}
+
+.bubble.user {
+  background: var(--kb-gradient-brand);
+  color: #fff;
+  border-bottom-right-radius: 4px;
+  box-shadow: var(--kb-shadow-glow);
+}
+
+.bubble.assistant {
+  background: var(--kb-surface);
+  border: 1px solid var(--kb-border-light);
+  border-bottom-left-radius: 4px;
+  color: var(--kb-text-regular);
+}
+
+.cursor::after {
+  content: '▍';
+  color: var(--kb-brand-600);
+  animation: blink 1s steps(2) infinite;
+}
+@keyframes blink { 50% { opacity: 0; } }
+
+.source-card {
+  max-width: min(760px, 78%);
+  margin-top: -10px;
+  margin-bottom: 18px;
+}
+
+/* ==========================================================================
+   通用动效类
+   ========================================================================== */
+.fade-enter-active, .fade-leave-active { transition: opacity 0.2s var(--kb-ease); }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+
+/* ==========================================================================
+   响应式断点
+   ========================================================================== */
+@media (max-width: 1200px) {
+  .page { padding: 24px; }
+  .bubble, .source-card { max-width: 84%; }
+}
+
+@media (max-width: 768px) {
+  .page { padding: 18px 16px 32px; }
+  .page-header { flex-direction: column; align-items: stretch; }
+  .page-title { font-size: 21px; }
+  .el-card__body { padding: 16px !important; }
+  .chat-scroll { padding: 16px; }
+  .bubble, .source-card { max-width: 90%; }
+  .stat-card .stat-value { font-size: 26px; }
+}
+
+@media (max-width: 480px) {
+  .page { padding: 14px 12px 24px; }
+  .bubble, .source-card { max-width: 94%; }
+}

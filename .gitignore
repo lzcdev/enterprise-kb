@@ -236,3 +236,12 @@ data/chroma/
 # 向量可视化 HTML：scripts/visualize_vectors.py 每次跑都重新生成，含大段内联数据。
 data/viz/
 
+# 前端：依赖与构建产物（源码 src/ 要版本化）
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# 上传文件与运行期反馈（用户数据，不进 Git）
+data/uploads/
+data/eval/feedback.jsonl
+

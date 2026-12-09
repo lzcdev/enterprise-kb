@@ -24,11 +24,17 @@
 
 - **把持久化做成可切换的后端而非写死实现**：租户存储抽出 `TenantStore` 协议（内存/PG 两实现），Registry 只保留校验与覆盖链逻辑，数据存取委托后端——换存储业务代码零改动；向量库同理可切 Chroma。用两个独立进程（A 写、B 全新连接读）验证"重启后数据还在"，避免同进程读写造成的假持久化。踩并修复三个 JSONB 真 bug（psycopg2 自动反序列化、list 被适配成 PG 数组、连接未关占用库）。
 
-- **建立质量门禁并实测拦截有效**：GitHub Actions 跑编译→90 项测试→7/7 全链路→评测回归门禁（退化超容忍度直接 fail，绝不自动刷基线）。分支保护踩过"配了但拦不住"的坑：私有免费账号 rulesets 不强制、check 名用 job 的 name 而非 id 导致 required check 永不满足。改成公开仓库并让 check 名回落为 job id 后，用直推被拒 + PR blocked→clean 证明门禁真的生效。
+- **建立质量门禁并实测拦截有效**：GitHub Actions 跑编译→101 项测试→7/7 全链路→评测回归门禁（退化超容忍度直接 fail，绝不自动刷基线）。分支保护踩过"配了但拦不住"的坑：私有免费账号 rulesets 不强制、check 名用 job 的 name 而非 id 导致 required check 永不满足。改成公开仓库并让 check 名回落为 job id 后，用直推被拒 + PR blocked→clean 证明门禁真的生效。
+
+- **手写 RAGAS 四指标 + LLM-judge 完成真实语义评测**：不引 ragas 库（其依赖会升 huggingface-hub 到 2.x 与 transformers 冲突、直接废掉本地 Qwen3），按公开公式手写忠实度/相关性/上下文精度/召回，judge 设计成注入式 `Callable`——无 key 跑控制流、有 key 跑真质量，同一套代码。50 题全量真评测（DeepSeek 生成+裁判）实测 0.98/0.94/0.72/0.86。踩并修复三个"假评测"陷阱：mock 与真 judge 基线口径混用（按 judge 分文件）、judge 评的证据≠LLM 实际看的证据（`answer_with_evidence()` 复用生成证据）、哈希向量相似度低于生产阈值导致正确证据被滤光（评测进程显式覆盖阈值），全部写进回归测试。明确标注 RAGAS 四指标对"无据拒答"的盲区，拒答另用确定性指标测。
+
+- **实现 SSE 流式问答与 Vue3 管理后台，把后端能力做成可用的 to B 产品**：后端 `/ask/stream` 逐 token 输出降低首字延迟，流完累积全文再统一校验引用（边流边校验会把未完整的 `[n]` 误判为幻觉）；前端用 Vue3+TS+ElementPlus+Pinia 搭五个页面（登录/知识库文档管理/问答工作台/租户配置/效果看板）。补齐后端文档上传/列表/删除/反馈/评测接口：上传即解析切分入库、SHA256 内容去重、租户隔离（身份只信 JWT）、配额与类型白名单在服务端校验。前端 SSE 用原生 fetch+ReadableStream 自己切帧，处理粘包与 `[DONE]`；401 在 axios 拦截器统一跳登录。Docker 多阶段构建（Node 编译→Python 只带 dist）单端口托管，构建产物 2s。前端按设计系统重构：CSS 变量覆盖 Element Plus 主题统一视觉、token 化色板/阴影/圆角、登录页分屏品牌设计、侧栏折叠+移动端抽屉、响应式断点（`xs/sm/md`），并用 CDP 模拟 390px 视口断言零横向溢出。
+
+- **从 RAG 演进到 Agent：Function Calling + ReAct 循环 + 会话记忆**：把已有 RAG 降级为 Agent 的一个工具（`knowledge_search`），而非推倒重来；工具注册表统一说明书与执行入口，防止"prompt 写了但没实现"的漂移。决策器做双实现——原生 Function Calling 走 OpenAI tools 协议，零 key 档用确定性规则验证控制流，CI 无 key 也能跑全链路。ReAct 引擎按 Thought→Action→Observation 循环编排，带 `max_iterations` 防模型不收敛烧 token、工具白名单防幻觉工具名、异常转 Observation 防单点崩溃。会话记忆用 `(tenant_id, session_id)` 复合键强制租户隔离，历史只存服务端防前端伪造 prompt 注入。计算工具用 AST 白名单而非 `eval()` 防远程代码执行。前端 Agent 工作台把轨迹渲染成彩色时间线，提供 to B 场景要的可解释性。诚实边界：真模型 tool_calls 端到端待实测，控制流已全验证。
 
 - **扩展多模态能力**：将视频切分抽象为可拔插策略（固定窗口/场景边界优先），时间戳贯穿数据契约，支持基于时间段的溯源跳转。
 
-**成果**：约 7800 行代码（app 层 4000+）、14 次提交、90 项测试全通过（另 5 项 PG 集成默认跳过）；提供 8 个可视化脚本与 DBeaver 直连文档，可观测每一步中间产物；真实质量对比报告见 `data/eval/model_migration_report.json`，生产化改进清单见 `docs/PRODUCTION.md`。
+**成果**：约 10500 行代码（app 层 5000+、前端 Vue/TS 1400+）、14 次提交、122 项测试全通过（另 5 项 PG 集成默认跳过）；前端六个页面端到端实测（登录→上传→索引→流式问答→Agent 轨迹→溯源→反馈→看板）全链路打通；提供 8 个可视化脚本与 DBeaver 直连文档，可观测每一步中间产物；真实质量对比报告见 `data/eval/model_migration_report.json`，RAGAS 真评测报告见 `data/eval/ragas_report_api.md`，Agent 原理与面试见 `docs/AGENT.md`，前端设计见 `docs/FRONTEND.md`，生产化改进清单见 `docs/PRODUCTION.md`。
 
 ---
 
