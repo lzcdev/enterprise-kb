@@ -2,7 +2,7 @@
  *
  * 流式为什么不能用 axios？axios 会把响应体等完整才给，做不到"打字机"效果。
  * 必须用原生 fetch + ReadableStream 读 chunks，自己按 SSE 的 `data: ...\n\n` 切帧。
- * 这是本前端最核心的技术点，面试可以讲清 SSE 帧解析与粘包处理。
+ * 这是本前端最核心的技术点：SSE 帧解析与粘包处理。
  */
 import http from './client'
 import { useAuthStore } from '@/stores/auth'

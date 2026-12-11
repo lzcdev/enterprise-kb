@@ -5,7 +5,7 @@
 - 每个环节（Retriever/Reranker/Generator）都可独立替换、独立测试。
 - 端到端耗时统计、空结果短路这些"横切逻辑"集中在这里，不散落到各处。
 
-这就是简历里能写的"RAG 全链路编排 + 组件可拔插"。
+这里实现 RAG 全链路编排 + 组件可拔插。
 """
 import time
 from typing import Optional

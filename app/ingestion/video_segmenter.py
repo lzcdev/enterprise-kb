@@ -11,7 +11,7 @@
     SceneAwareSegmenter   场景边界优先 + 时长约束（短合并/长强切），等价于文档的
                           递归切分：强语义边界优先，超长降级到固定窗口兜底
 
-核心概念（面试要点）：
+核心概念：
     场景边界（scene boundary）：画面语义发生转折的时间点，来自镜头边界检测
         （Shot Boundary Detection, SBD）。硬切靠帧间像素/色彩突变，渐变转场靠
         亮度阈值或深度学习（TransNetV2）。

@@ -34,7 +34,7 @@ jobs:
       - name: 语法编译检查
         run: python -m compileall -q app scripts
 
-      # 轨道一：工程正确性。99 项 pytest 覆盖控制流、鉴权、租户隔离、模型-索引绑定、
+      # 轨道一：工程正确性。127 项 pytest（122 passed / 5 skipped） 覆盖控制流、鉴权、租户隔离、模型-索引绑定、
       # RAGAS 四指标与流式输出等。
       - name: 单元测试
         run: python -m pytest -q

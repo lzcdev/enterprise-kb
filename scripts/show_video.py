@@ -10,7 +10,7 @@
         -> 场景边界优先 + 时长约束切分（短合并/长强切）
 
     .venv/bin/python scripts/show_video.py --compare
-        -> 并排对比固定窗口 vs 场景策略的切点差异（面试演示用）
+        -> 并排对比固定窗口 vs 场景策略的切点差异
 """
 import argparse
 import sys

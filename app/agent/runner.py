@@ -4,7 +4,7 @@ ReAct（Reasoning + Acting，Yao et al. 2022）的核心循环：
     Thought（想） -> Action（调工具） -> Observation（看结果） -> 重复
     -> Final Answer（收敛）
 
-为什么必须有护栏（面试必答）：
+为什么必须有护栏：
 Agent 把"下一步做什么"交给模型，模型可能不收敛——反复调同一个工具、
 工具失败还一直重试、无限循环烧 token。所以生产 Agent 一定要有：
 1. max_iterations：超过强制停，返回已有信息 + 标注 hit_limit
