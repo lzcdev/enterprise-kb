@@ -14,7 +14,7 @@
     tenants 一行一个租户，overrides/type_overrides/doc_overrides 用 JSONB 存，
     这样加新参数不用改表结构（schema-less 的灵活性 + 关系库的可靠性）。
 
-生产改进点（这里没做，面试可讲）：
+生产改进点（尚未实现）：
 - 加 Redis 缓存租户配置，避免每次请求查库（租户配置读多写少，缓存命中率高）。
 - 用连接池（psycopg2.pool）而非每次新建连接。
 - 加行级权限/审计日志。

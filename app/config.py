@@ -3,7 +3,7 @@
 为什么用 pydantic-settings？
 - 类型校验：配置写错类型启动时就报错，不会跑到一半才崩
 - 环境隔离：开发/生产用不同 .env，代码不用改
-- 这是企业项目的标准做法，面试/简历都加分
+- 这是企业项目的标准做法
 """
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path

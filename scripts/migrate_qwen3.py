@@ -6,7 +6,7 @@ show_release.py（同源演示、重合率恒 1.0）的本质区别：
   show_release.py   两套索引用同一个 embedder 灌数据 → 只验证"控制流"（切流指针/灰度/回滚）
   migrate_qwen3.py  蓝用 Deterministic、绿用 Qwen3 两套**不同模型** → 验证真实质量差异
 
-最关键的正确性点（面试必讲）：
+最关键的正确性点：
   切换 namespace 时必须同时切换 embedder。蓝索引存的是哈希向量，绿索引存的是
   Qwen3 语义向量，查绿索引若还用哈希模型生成 query 向量，余弦相似度就是噪音。
   本项目用 factory.embedder_for_namespace() 从 namespace 编码的 model_id 反推
@@ -275,7 +275,7 @@ def main() -> int:
                 r = rerank_quality()
                 print(f"   Qwen3-Reranker 纠正误召回: {r['qwen3_fixed_misrank']}")
 
-                # 保存可追溯的结构化报告——面试/简历的硬证据，版本化进仓库
+                # 保存可追溯的结构化报告，版本化进仓库
                 import json
                 from datetime import datetime, timezone
                 report = {

@@ -58,7 +58,7 @@ frontend/src/
 └── main.ts              # 应用入口：Pinia/Router/ElementPlus 装配
 ```
 
-## 四、两个值得面试深挖的技术点
+## 四、两个关键技术点
 
 ### 1. SSE 流式输出为什么不用 axios
 
@@ -106,8 +106,7 @@ cd frontend && npm install && npm run dev
 
 - 前端路由守卫只防"手滑访问"，**真正的安全在后端 JWT**：租户身份来自 token，`/documents`、`/feedback` 全部按 token 里的 tenant_id 过滤，前端改 body 无效。
 - 登录页选租户即登录是**教学 demo**（`/auth/token`）暴露的便利，生产必须关掉 demo 签发接口（`DEMO_TOKEN_ISSUER=false`），换真实 SSO；代码里已留开关。
-- token 存 localStorage 便于教学，生产应换 HttpOnly Cookie 防 XSS。
-- 这些边界在 `docs/INTERVIEW.md` 的面试问答里有第一人称说法。
+- token 存 localStorage 是原型档实现，生产应换 HttpOnly Cookie 防 XSS。
 
 ## 七、端到端实测（真实命令输出）
 

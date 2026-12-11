@@ -16,7 +16,7 @@
     </div>
 
     <div class="agent-grid">
-      <!-- 左：工具清单（Agent 的能力边界，面试可讲"可解释性"） -->
+      <!-- 左：工具清单（展示 Agent 的能力边界，支持可解释性） -->
       <aside class="tools-panel kb-card">
         <div class="panel-title"><el-icon><Cpu /></el-icon> 可用工具</div>
         <p class="panel-hint">模型只认识这里列出的能力，它自己选调哪个</p>

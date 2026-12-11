@@ -1,6 +1,6 @@
 """生成层：拼 prompt -> 调 LLM -> 解析引用 -> 产出带溯源的答案。
 
-设计要点（面试可讲）：
+设计要点：
 1. build_prompt 与 LLM 实现解耦：prompt 是纯函数，可单独测试、单独调优，
    换 LLM 不影响 prompt，换 prompt 不影响 LLM。
 2. 引用溯源：prompt 要求 LLM 用 [1][2] 标注来源，生成后用正则解析出引用编号，

@@ -1,6 +1,6 @@
 """工具实现 + 注册表。
 
-面试要点：
+设计要点：
 1. Function Calling 不是"模型执行函数"——模型只输出 {name, arguments}，
    真正的执行在 ToolRegistry.invoke()。这个边界必须说清，很多人答错。
 2. 工具描述（spec.description + parameters）是给模型看的 prompt，写清楚

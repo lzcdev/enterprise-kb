@@ -1,6 +1,6 @@
 """决策器：让模型根据当前上下文决定「调工具」还是「给最终答案」。
 
-两种实现路线（面试高频追问，必须能讲差异）：
+两种实现路线：
 
 1. 原生 Function Calling（ApiDecider）
    - OpenAI/DeepSeek 的 chat/completions 支持 tools 参数，模型返回 message.tool_calls

@@ -1,21 +1,18 @@
 # enterprise-kb
 
-面向企业的多租户知识库 RAG 问答系统 —— 从 0 构建、可平滑升级的工程实践项目。
+面向企业的多租户知识库 RAG 问答系统。从 RAG 全链路到 Agent 工作台，采用可平滑升级的三层架构，
+同一套代码可切换 prototype / local-prod / enterprise 三档后端。
 
-> 学习目标：掌握 Agent/RAG 核心原理，产出一个可写进简历的 to B 工程项目。
-> 参考产品形态：光云科技快麦小智萝卜塔 AI 智能体（2025 年推出）。
+## 文档索引
 
-## 简历与面试材料
-
-- **[docs/RESUME.md](docs/RESUME.md)** — 深度版简历项目描述：按设计决策组织，含逐条讲解要点与诚实边界
-- **[docs/INTERVIEW.md](docs/INTERVIEW.md)** — 6 大主题面试题库，每题带追问链与第一人称口语化答案
 - **[docs/PRODUCTION.md](docs/PRODUCTION.md)** — 架构体检、生产级改进清单（P0/P1/P2）、docker-compose 与 K8s 部署方案、蓝绿迁移落地流程
-- **[docs/ROLLOUT.md](docs/ROLLOUT.md)** — 生产级改造执行手册：五波次串行步骤、每步验收命令、资源需求总表（哪些要 key/工具）
-- **[docs/DEPLOY_GUIDE.md](docs/DEPLOY_GUIDE.md)** — 部署入门：五种部署方式对比、访问链路、PaaS 与云主机+Docker 两条可照抄的上线路线
-- **[docs/EVAL.md](docs/EVAL.md)** — 评测集与回归门禁：AI 系统怎么验证效果、怎么做到不越改越差（含面试话术）
+- **[docs/ROLLOUT.md](docs/ROLLOUT.md)** — 生产级改造执行手册：五波次串行步骤、每步验收命令、资源需求总表
+- **[docs/DEPLOY_GUIDE.md](docs/DEPLOY_GUIDE.md)** — 部署入门：五种部署方式对比、访问链路、PaaS 与云主机+Docker 上线路线
+- **[docs/EVAL.md](docs/EVAL.md)** — 评测集与回归门禁：指标设计、真模型评测与防退化机制
 - **[docs/FRONTEND.md](docs/FRONTEND.md)** — Vue3 管理后台：页面功能、SSE 流式解析、JWT 边界、前后端联调与部署
-- **[docs/AGENT.md](docs/AGENT.md)** — Agent 层：Function Calling、ReAct 循环、护栏、会话记忆（含四个官方定义与面试话术）
-- **[docs/RELEASE.md](docs/RELEASE.md)** — CI/CD 与灰度蓝绿：流水线卡点、五步切流、护栏、workflow 配置与诚实边界
+- **[docs/AGENT.md](docs/AGENT.md)** — Agent 层：Function Calling、ReAct 循环、护栏、会话记忆
+- **[docs/RELEASE.md](docs/RELEASE.md)** — CI/CD 与灰度蓝绿：流水线卡点、五步切流、护栏、workflow 配置与边界限制
+- **[docs/DATA_VISUALIZATION.md](docs/DATA_VISUALIZATION.md)** — 数据流可视化：中间产物落库位置与查看方式
 
 ## 核心设计：可平滑升级的三层架构
 
@@ -35,9 +32,10 @@
 | local-prod | Docling | Qwen3-Embedding-0.6B | Chroma | Qwen3-Reranker | 接口就绪，需装 torch |
 | enterprise | Docling Serve | Qwen3-8B + vLLM | Milvus | vLLM Rerank | 骨架，留生产接入点 |
 
-> 原型档的哈希/启发式**只验证控制流、无语义质量**；真语义需切到 local-prod 并安装重依赖。这是刻意的教学设计，不是能力缺失——详见 RESUME.md 的"诚实边界"。
+> 原型档的哈希/启发式**只验证控制流、无语义质量**；真语义需切到 local-prod 并安装重依赖。
+> 各档位的能力边界见 [docs/PRODUCTION.md](docs/PRODUCTION.md)。
 
-## 完成进度（7/7）
+## 完成进度
 
 - [x] 任务 1 项目骨架：配置（pydantic-settings）、数据契约（pydantic）、抽象接口（Protocol）、组件工厂
 - [x] 任务 2 文档解析与切分：PyMuPDF/Docling 双解析器、递归字符切分 + 标题上下文、多格式测试数据
@@ -45,7 +43,6 @@
 - [x] 任务 4 检索与重排：双塔召回 + 交叉编码重排级联、相似度阈值防幻觉、租户过滤
 - [x] 任务 5 LLM 生成与 FastAPI：三段式 prompt、`[n]` 引用溯源、RAGService 编排、`/health` + `/ask` 接口
 - [x] 任务 6 多租户体系：四层配置覆盖链、身份闸门、越权状态码映射、租户管理接口
-- [x] 任务 7 简历与面试材料：RESUME.md + INTERVIEW.md
 - [x] 波次 0 安全与可观测加固：JWT 鉴权、输入校验、trace_id 全链路日志
 - [x] 波次 1（部分）数据持久化：租户注册表可切 PostgreSQL、向量可切 Chroma 持久化，
       跨进程重启验证通过；MinIO 原文存储待接入。见 [docs/ROLLOUT.md](docs/ROLLOUT.md)
@@ -67,7 +64,7 @@
 # ★ 一键本地验证：7 层全链路（配置/解析/检索/生成/API/评测门禁/测试）
 .venv/bin/python scripts/verify_local.py
 
-# 全量单元测试（104 项）
+# 全量单元测试（127 项，122 passed / 5 skipped）
 .venv/bin/python -m pytest -q
 
 # 前端控制台：后端 + Vite 双终端启动（详见 docs/FRONTEND.md）
@@ -152,14 +149,14 @@ app/
   release/            蓝绿状态机 + 灰度分流 + 回滚（可换配置中心）
   api/                FastAPI 服务（/health /ask /tenants /auth）
 scripts/              演示脚本 + verify_local / run_eval / release_cli
-docs/                 简历 + 面试 + 生产改造 + 部署 + 评测 + 发布
+docs/                 架构设计 + 生产改造 + 部署 + 评测 + 发布 + 可视化
 .github/workflows/    CI 质量门 + CD 部署与灰度发布
 deploy/               docker-compose + schema.sql
 data/eval/            评测集 golden.json + 基线 baseline.json + 报告
-tests/                11 个测试文件，75 项测试
+tests/                18 个测试文件，127 项测试
 ```
 
-## 架构亮点（面试可讲）
+## 架构亮点
 
 1. **可拔插**：5 层 Protocol + 配置工厂，换模型/存储只改配置，业务代码零分支。
 2. **级联检索**：双塔粗召回 + 交叉编码精排，兼顾速度与精度；rerank 分数独立重新排序。

@@ -55,7 +55,7 @@ GUI 无从看起。只有显式切到持久化后端、或用播种脚本写入�
 
 **值得注意**：DBeaver 里 JSONB 列直接显示成 JSON 文本。对比 `law_firm` 这行——
 它的 `overrides`、`type_overrides` 展示了项目"四层配置覆盖链"里租户层和类型层的真实数据。
-这就是面试讲多租户配置隔离时能截图的东西。
+这直观展示了多租户配置覆盖链的落库形态。
 
 可以跑 SQL 看覆盖链：
 ```sql
@@ -164,14 +164,15 @@ print(len(raw["embeddings"][0]))            # 128 维
 
 ---
 
-## 五、数据流向小结（面试话术）
+## 五、数据流向小结
 
-> "我们的数据分四类落在不同地方：原始文件在磁盘、评测和发布状态是 JSON、
-> 租户配置落 PostgreSQL 的 JSONB 列、chunk 和向量落 Chroma。
-> Chroma 有个容易踩的点——它把文本和 metadata 存 SQLite、向量本体存二进制文件，
-> 所以用 DBeaver 连 SQLite 只能看到文本和元数据，向量得用 API 读。
-> 我还写了个幂等的播种脚本，把真实文档灌进两个持久化库，
-> 这样打开 GUI 看到的是有血有肉的多租户覆盖链和 26 条真实 chunk，而不是空表。"
+数据分四类落在不同地方：原始文件在磁盘、评测和发布状态是 JSON、
+租户配置落 PostgreSQL 的 JSONB 列、chunk 和向量落 Chroma。
+
+Chroma 有个容易踩的点——它把文本和 metadata 存 SQLite、向量本体存二进制文件，
+所以用 DBeaver 连 SQLite 只能看到文本和元数据，向量得用 API 读。
+`seed_visual_data.py` 是幂等的播种脚本，把真实文档灌进两个持久化库，
+便于在 GUI 中查看多租户覆盖链和 26 条真实 chunk。
 
 ---
 
