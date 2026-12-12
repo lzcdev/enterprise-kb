@@ -15,7 +15,7 @@
 - 每个请求生成 trace_id，全链路日志可串联。
 """
 import json
-import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -25,29 +25,49 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.agent.factory import build_agent
-from app.config import settings
+from app.config import demo_token_issuer_enabled, settings, validate_runtime
 from app.models import Answer, Question
 from app.services.document_service import DocumentService, DocumentStore
 from app.observability.tracing import get_trace_id, log_event, new_trace_id
 from app.rag_service import RAGService
 from app.security.auth import TokenError, TokenPayload, issue_token, verify_token
+from app.security.ratelimit import get_limiter
 from app.security.validation import ValidationError, validate_question
 from app.tenancy.registry import (
     QuotaExceededError, SourceTypeNotAllowedError,
     TenantNotFoundError, TenantSuspendedError,
 )
 
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    """启动自检：把 validate_runtime 从"只有 verify_local 调"提升为服务启动门禁。
+
+    prototype 档允许带问题启动（教学/测试零依赖，缺重依赖只是警告）；
+    生产档一旦配置不一致或命中安全红线（默认密钥/demo 签发/关闭鉴权）直接 fail-fast，
+    避免"带着可被伪造身份的服务上线"。
+    """
+    problems = validate_runtime()
+    if problems:
+        detail = "; ".join(problems)
+        log_event("startup_check", tier=settings.TIER, passed=False, problems=detail)
+        if settings.TIER != "prototype":
+            raise RuntimeError(f"启动自检未通过 [{settings.TIER}]: {detail}")
+    else:
+        log_event("startup_check", tier=settings.TIER, passed=True)
+    yield
+
+
 app = FastAPI(
     title="企业知识库问答 API",
     description="多租户 RAG 问答服务：检索 → 重排 → 生成 → 溯源",
     version="0.2.0",
+    lifespan=lifespan,
 )
 
-# 鉴权开关：生产必须开；本地教学demo可用 AUTH_ENABLED=false 关掉（不推荐，仅方便 curl）。
-# 默认开启——这正是"安全默认"（secure by default）原则：不配置也是安全的。
-AUTH_ENABLED = os.getenv("AUTH_ENABLED", "true").lower() not in ("false", "0", "no")
-# demo 签发接口：仅本地教学开放，生产必须设 DEMO_TOKEN_ISSUER=false 换成真实登录。
-DEMO_TOKEN_ISSUER = os.getenv("DEMO_TOKEN_ISSUER", "true").lower() not in ("false", "0", "no")
+# 鉴权开关与 demo 签发开关统一由 config 管理，避免 os.getenv 与 settings 两个真相源。
+# 默认：鉴权开启（secure by default）；demo 签发仅 prototype 档开启。
+AUTH_ENABLED = settings.AUTH_ENABLED
+DEMO_TOKEN_ISSUER = demo_token_issuer_enabled()
 
 # 服务单例：避免每个请求重建 embedder/store（生产用依赖注入 + 连接池）
 # enforce_tenant=True：外部 HTTP 请求是不可信输入，必须强制校验租户身份
@@ -191,6 +211,19 @@ def require_admin(identity: TokenPayload = Depends(get_current_tenant)) -> Token
     return identity
 
 
+def rate_limit(identity: TokenPayload = Depends(get_current_tenant)) -> None:
+    """消耗 LLM 的接口限流依赖：按 token 里的 tenant_id 分桶，超限返回 429。
+
+    只挂在 /ask、/ask/stream、/agent/chat 这三个真正烧钱的接口上；
+    文档管理等轻量接口不限流。鉴权先跑（Depends 链），拿不到身份就轮不到限流。
+    """
+    if not settings.RATE_LIMIT_ENABLED:
+        return
+    if not get_limiter().allow(identity.tenant_id):
+        log_event("rate_limited", tenant_id=identity.tenant_id)
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+
+
 class TokenRequest(BaseModel):
     """demo 签发请求。生产换成真实登录（账号密码/SSO/企业微信扫码）。"""
     tenant_id: str
@@ -206,9 +239,10 @@ def create_demo_token(req: TokenRequest):
     """
     if not DEMO_TOKEN_ISSUER:
         raise HTTPException(status_code=404, detail="未启用 demo 签发接口")
-    if req.role == "admin" and not DEMO_TOKEN_ISSUER:
-        raise HTTPException(status_code=403, detail="不允许签发管理员 token")
+    # demo 档仍允许按需签发 admin（教学/测试需要），但每次签发必留审计日志：
+    # 一旦有人在生产误开此接口，签发行为可从日志追溯。
     token = issue_token(req.tenant_id, role=req.role)
+    log_event("demo_token_issued", tenant_id=req.tenant_id, role=req.role)
     return {"access_token": token, "token_type": "bearer", "tenant_id": req.tenant_id}
 
 
@@ -219,7 +253,8 @@ def health():
 
 
 @app.post("/ask", response_model=Answer)
-def ask(question: Question, identity: TokenPayload = Depends(get_current_tenant)):
+def ask(question: Question, identity: TokenPayload = Depends(get_current_tenant),
+        _limited: None = Depends(rate_limit)):
     """问答主接口：POST /ask。
 
     请求体用 Question（question/top_k），响应体用 Answer。
@@ -241,7 +276,8 @@ def ask(question: Question, identity: TokenPayload = Depends(get_current_tenant)
 
 
 @app.post("/ask/stream")
-def ask_stream(question: Question, identity: TokenPayload = Depends(get_current_tenant)):
+def ask_stream(question: Question, identity: TokenPayload = Depends(get_current_tenant),
+               _limited: None = Depends(rate_limit)):
     """流式问答：POST /ask/stream，返回 SSE 事件流。
 
     SSE 事件格式（前端用 EventSource 或 fetch 读流）：
@@ -310,7 +346,8 @@ class AgentRequest(BaseModel):
 
 
 @app.post("/agent/chat")
-def agent_chat(req: AgentRequest, identity: TokenPayload = Depends(get_current_tenant)):
+def agent_chat(req: AgentRequest, identity: TokenPayload = Depends(get_current_tenant),
+               _limited: None = Depends(rate_limit)):
     """Agent 对话：返回答案 + 完整轨迹（Thought/Action/Observation）。
 
     与 /ask 的区别：/ask 是固定流水线（快、可预测），/agent/chat 让模型自己
@@ -518,9 +555,14 @@ async def quota_exceeded_handler(request: Request, exc: QuotaExceededError):
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request, exc):
-    """兜底异常处理：生产应记录日志并返回脱敏信息，别把堆栈暴露给前端。"""
-    log_event("error", trace_id=get_trace_id(), error=str(exc))
+    """兜底异常处理：内部错误只写日志，响应只回脱敏文案 + trace_id 供报障。
+
+    绝不把 str(exc) 放进响应体——数据库连接串、文件路径、模型报错细节都可能
+    藏在异常信息里，回给客户端就是信息泄露。排查凭 trace_id 查服务端日志。
+    """
+    tid = get_trace_id()
+    log_event("error", trace_id=tid, error=str(exc), path=request.url.path)
     return JSONResponse(
         status_code=500,
-        content={"detail": "服务内部错误，请稍后重试", "error": str(exc)},
+        content={"detail": "服务内部错误，请稍后重试", "trace_id": tid},
     )

@@ -25,15 +25,17 @@ import base64
 import hashlib
 import hmac
 import json
-import os
+import logging
 import time
 from dataclasses import dataclass
 
+from app.config import JWT_DEFAULT_SECRET, settings
 
 # 生产必须从 Secret Manager / 环境变量读，绝不能硬编码进代码或 git。
-# 这里给默认值只是为了本地 demo 能跑，启动时如果是默认值会打警告。
-DEFAULT_SECRET = "dev-only-secret-change-me"
-SECRET_KEY = os.getenv("JWT_SECRET", DEFAULT_SECRET)
+# 这里给默认值只是为了本地 prototype 档能跑；生产档由 validate_runtime 强制拦截。
+# 兼容旧导出名 DEFAULT_SECRET（测试在用），统一由 config 提供唯一真相源。
+DEFAULT_SECRET = JWT_DEFAULT_SECRET
+SECRET_KEY = settings.JWT_SECRET
 
 # token 有效期（秒）。生产 access token 一般 15~30 分钟，靠 refresh token 续期。
 TOKEN_TTL_SECONDS = 3600
@@ -71,9 +73,12 @@ def issue_token(tenant_id: str, *, role: str = "user",
     生产里这个函数在登录接口里：校验用户名密码/API Key 通过后，
     把该账号归属的 tenant_id 写进 token 签发。绝不让客户端自己传 tenant_id。
     """
-    if SECRET_KEY == DEFAULT_SECRET:
-        # 只在签发时提示一次，避免刷屏；生产会强制要求设置 JWT_SECRET
-        pass
+    if secret == DEFAULT_SECRET:
+        # 默认密钥只应出现在 prototype/测试档；每次签发告警一次，不再静默 pass。
+        logging.getLogger("enterprise_kb").warning(
+            "JWT 使用默认密钥 %r：仅 prototype 档允许，生产必须通过 JWT_SECRET 覆盖",
+            DEFAULT_SECRET,
+        )
     now = int(time.time())
     header = {"alg": "HS256", "typ": "JWT"}
     payload = {
