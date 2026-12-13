@@ -69,6 +69,17 @@ class InMemoryStore:
     def count(self, namespace: str) -> int:
         return len(self._namespaces.get(namespace, {}))
 
+    def delete_by_metadata(self, namespace: str, filters: dict) -> int:
+        """按 metadata 精确匹配删除，返回删除条数（与 search 的过滤语义一致）。"""
+        bucket = self._namespaces.get(namespace, {})
+        to_delete = [
+            rid for rid, rec in bucket.items()
+            if all(rec.metadata.get(k) == v for k, v in filters.items())
+        ]
+        for rid in to_delete:
+            del bucket[rid]
+        return len(to_delete)
+
     def delete_namespace(self, namespace: str) -> None:
         self._namespaces.pop(namespace, None)
 

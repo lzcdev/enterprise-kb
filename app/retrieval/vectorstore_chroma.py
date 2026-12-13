@@ -74,6 +74,20 @@ class ChromaStore:
     def count(self, namespace: str) -> int:
         return self._load().get_collection(name=namespace).count()
 
+    def delete_by_metadata(self, namespace: str, filters: dict) -> int:
+        """先 where 查询命中 id，再按 id 删除——Chroma 原生支持 metadata 过滤删除。
+
+        空 filters 一律拒绝：否则一处配置失误就会清空整个 collection，
+        这类"删库级"操作必须显式。
+        """
+        if not filters:
+            raise ValueError("delete_by_metadata 拒绝空 filters（会清空整个 namespace）")
+        collection = self._load().get_collection(name=namespace)
+        ids = collection.get(where=filters, include=[])["ids"]
+        if ids:
+            collection.delete(ids=ids)
+        return len(ids)
+
     def delete_namespace(self, namespace: str) -> None:
         self._load().delete_collection(name=namespace)
 

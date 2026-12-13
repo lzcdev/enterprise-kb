@@ -49,6 +49,7 @@ class Retriever:
         top_k: Optional[int] = None,
         tenant_id: Optional[str] = None,
         score_threshold: Optional[float] = None,
+        namespace: Optional[str] = None,
     ) -> list[ScoredChunk]:
         """单条 query 的粗召回。
 
@@ -57,6 +58,9 @@ class Retriever:
             top_k: 召回条数，None 用配置 TOP_K（默认 10）。
             tenant_id: 多租户隔离；传入则作为 metadata 过滤条件。
             score_threshold: 低于此分丢弃；None 用配置 SCORE_THRESHOLD。
+            namespace: 请求级指定检索哪套索引（灰度分流用）。None 用构造时的
+                self.namespace。传入时必须先用对应 embedder 生成 query 向量——
+                蓝绿索引由不同模型建库，query 向量必须同源，否则相似度全是噪音。
         Returns:
             按余弦相似度降序的候选列表，已过滤低分。
         """
@@ -64,10 +68,19 @@ class Retriever:
         threshold = (score_threshold if score_threshold is not None
                      else settings.SCORE_THRESHOLD)
 
+        ns = namespace or self.namespace
+        # 请求级 namespace 与构造时不同 → 换用与该索引匹配的 embedder；
+        # 未指定或相同则复用构造时的实例（避免每请求都做一次模型解析/加载）。
+        if namespace and namespace != self.namespace:
+            from app.factory import embedder_for_namespace
+            embedder = embedder_for_namespace(namespace)
+        else:
+            embedder = self.embedder
+
         # query 必须走和 passage 同一个 embedder，并标记 is_query（Qwen3 会加指令前缀）
-        q_vec = self.embedder.embed([query], is_query=True)[0]
+        q_vec = embedder.embed([query], is_query=True)[0]
         filters = {"tenant_id": tenant_id} if tenant_id else None
-        candidates = self.store.search(self.namespace, q_vec, top_k=k, filters=filters)
+        candidates = self.store.search(ns, q_vec, top_k=k, filters=filters)
 
         # 防幻觉闸门：分数低于阈值的结果直接丢弃，宁可少答也不乱答
         return [c for c in candidates if c.score >= threshold]

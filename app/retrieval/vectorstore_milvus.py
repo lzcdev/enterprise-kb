@@ -58,6 +58,13 @@ class MilvusStore:
         # TODO 真实实现：client.get_collection_stats(namespace)["row_count"]
         raise RuntimeError("Milvus count 未接入，见 TODO 注释")
 
+    def delete_by_metadata(self, namespace: str, filters: dict) -> int:
+        # TODO 真实实现：把 filters 拼成 Milvus 表达式（如
+        #      "tenant_id == 't1' and doc_id == 'd1'"），先 client.query 取主键
+        #      数量，再 client.delete(collection_name=namespace, filter=expr)，
+        #      返回删除行数。注意字符串值要转义，防表达式注入。
+        raise RuntimeError("Milvus delete_by_metadata 未接入，见 TODO 注释")
+
     def delete_namespace(self, namespace: str) -> None:
         # TODO 真实实现：client.drop_collection(collection_name=namespace)
         raise RuntimeError("Milvus delete_namespace 未接入，见 TODO 注释")

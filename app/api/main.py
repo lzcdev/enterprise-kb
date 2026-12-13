@@ -130,15 +130,14 @@ def bootstrap_demo_index() -> int:
     生产环境不要这么做——正式索引由离线建库流水线写入持久化向量库（Chroma/Milvus），
     API 只负责读。这里是为了让 memory 档（进程内、不共享）的 /ask 开箱可用。
     """
-    from app.factory import active_namespace
-    from app.ingestion.loader_pymupdf import PyMuPDFParser
+    from app.factory import active_namespace, get_parser
     from app.ingestion.splitter import RecursiveSplitter, section_to_chunks
     from app.interfaces import VectorRecord
 
     embedder = _service.retriever.embedder
     store = _service.retriever.store
     namespace = active_namespace()
-    sections = PyMuPDFParser().parse("data/测试产品手册.md")
+    sections = get_parser().parse("data/测试产品手册.md")
     chunks = []
     for sec in sections:
         chunks.extend(section_to_chunks(sec, RecursiveSplitter(chunk_size=150, overlap=20)))
