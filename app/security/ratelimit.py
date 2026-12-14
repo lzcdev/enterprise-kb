@@ -64,15 +64,64 @@ class SlidingWindowLimiter:
                 self._hits.pop(key, None)
 
 
+class RedisWindowLimiter:
+    """Redis 版限流器：多副本共享计数，用 INCR + EXPIRE 做固定窗口。
+
+    为什么是固定窗口而非滑动：Redis 做精确滑动窗口要 ZSET（按时间戳排序），
+    成本更高；固定窗口用 INCR 计数、首次 KEY 不存在时设 EXPIRE，足够挡住
+    "单租户打爆 LLM 配额"这个核心目标。边界效应（窗口衔接处最多 2 倍）
+    在分钟级配额下可接受。
+
+    redis 包延迟导入：只有选了这个后端才需要装，prototype/CI 档零依赖。
+    """
+
+    def __init__(self, max_calls: int, window_seconds: int,
+                 redis_url: str | None = None):
+        try:
+            import redis  # 延迟导入
+        except ImportError as exc:
+            raise RuntimeError(
+                "RATE_LIMIT_BACKEND=redis 需要安装 redis 包：pip install redis"
+            ) from exc
+        self.max_calls = max_calls
+        self.window = window_seconds
+        self._client = redis.Redis.from_url(redis_url or settings.REDIS_URL)
+
+    def _key(self, key: str) -> str:
+        return f"kb:ratelimit:{key}"
+
+    def allow(self, key: str) -> bool:
+        rkey = self._key(key)
+        count = self._client.incr(rkey)
+        if count == 1:
+            # 首次计数才设过期，避免每次请求都重置窗口（那样永远不过期）
+            self._client.expire(rkey, self.window)
+        return count <= self.max_calls
+
+    def reset(self, key: str | None = None) -> None:
+        if key is None:
+            # 生产需要 SCAN + DELETE 批量清；测试隔离用具体 key 即可
+            raise NotImplementedError("Redis 档不支持无参 reset（全量清空）")
+        self._client.delete(self._key(key))
+
+
 # 模块级单例：与 API 的其它组件一样全进程共享计数。
-_limiter: SlidingWindowLimiter | None = None
+_limiter: RateLimiter | None = None
 
 
-def get_limiter() -> SlidingWindowLimiter:
+def get_limiter() -> RateLimiter:
     global _limiter
     if _limiter is None:
-        _limiter = SlidingWindowLimiter(
-            max_calls=settings.RATE_LIMIT_PER_MINUTE,
-            window_seconds=settings.RATE_LIMIT_WINDOW_SECONDS,
-        )
+        if settings.RATE_LIMIT_BACKEND == "redis":
+            _limiter = RedisWindowLimiter(
+                max_calls=settings.RATE_LIMIT_PER_MINUTE,
+                window_seconds=settings.RATE_LIMIT_WINDOW_SECONDS,
+            )
+        elif settings.RATE_LIMIT_BACKEND == "memory":
+            _limiter = SlidingWindowLimiter(
+                max_calls=settings.RATE_LIMIT_PER_MINUTE,
+                window_seconds=settings.RATE_LIMIT_WINDOW_SECONDS,
+            )
+        else:
+            raise ValueError(f"未知 RATE_LIMIT_BACKEND: {settings.RATE_LIMIT_BACKEND}")
     return _limiter

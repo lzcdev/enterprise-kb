@@ -28,3 +28,8 @@ openai==1.59.6           # 兼容 DeepSeek/通义千问的 OpenAI 接口
 
 # ===== 工具 =====
 python-dotenv==1.0.1
+
+# ===== 多副本状态共享（会话记忆 / 分布式限流）=====
+# 仅当 SESSION_STORE_BACKEND=redis 或 RATE_LIMIT_BACKEND=redis 时才用到；
+# 代码里延迟导入，prototype 档与 CI 轻量依赖不装也能跑（见 requirements-ci.txt）。
+redis==5.2.1
