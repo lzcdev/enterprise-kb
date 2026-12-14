@@ -8,6 +8,10 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
 
+# JWT 默认密钥的唯一定义处。auth.py 从此处引用，validate_runtime 用此常量比对。
+# 生产档必须显式覆盖，否则 validate_runtime 会拦截。
+JWT_DEFAULT_SECRET = "dev-only-secret-change-me"
+
 
 class Settings(BaseSettings):
     # 项目根目录
@@ -85,10 +89,25 @@ class Settings(BaseSettings):
     CHUNK_SIZE: int = 500
     CHUNK_OVERLAP: int = 50
 
+    # ===== 鉴权与安全 =====
+    # 默认开启鉴权（secure by default）：不配置也是安全的。
+    AUTH_ENABLED: bool = True
+    # None = 跟随 TIER：prototype 档默认开启（教学/测试可用），
+    # local-prod / enterprise 档默认关闭。显式设置 True/False 时以显式值为准。
+    # 这样测试无需 conftest 注入环境变量，生产档又不会默认敞开签发接口。
+    DEMO_TOKEN_ISSUER: bool | None = None
+    # JWT 签名密钥：prototype 档允许默认密钥；生产档 validate_runtime 会强制拒绝。
+    JWT_SECRET: str = JWT_DEFAULT_SECRET
     # ===== 发布/切流配置 =====
     # 生产由配置中心（Nacos/Apollo）下发 ACTIVE_NAMESPACE 或写 data/release/state.json；
     # 显式设置此值优先级最高，可用于紧急人工覆盖。
     ACTIVE_NAMESPACE: str | None = None
+
+    # ===== 请求限流（per-tenant，防止单租户打爆 LLM 配额）=====
+    # 进程内滑动窗口实现；生产多副本应换 Redis 令牌桶（协议已抽象，见 ratelimit.py）。
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_PER_MINUTE: int = 60   # 单租户每分钟允许的请求数
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
 
     # ===== 检索参数 =====
     TOP_K: int = 10          # 粗召回数量
@@ -189,4 +208,27 @@ def validate_runtime(cfg: Settings | None = None) -> list[str]:
     if cfg.LLM_BACKEND == "api" and not cfg.LLM_API_KEY:
         problems.append("LLM_BACKEND=api 但未配置 LLM_API_KEY（生成会失败）")
 
+    # ④ 生产档安全红线：prototype 档仅教学/测试，允许默认密钥与 demo 签发接口；
+    #    local-prod / enterprise 档必须收紧，否则 JWT 身份可被任意伪造（越权）。
+    #    与 TIER 绑定而非一刀切，是为了不破坏 prototype 档的开箱可用与现有测试。
+    if cfg.TIER != "prototype":
+        if cfg.JWT_SECRET == JWT_DEFAULT_SECRET:
+            problems.append("生产档禁止使用默认 JWT_SECRET，必须通过环境变量覆盖")
+        if demo_token_issuer_enabled(cfg):
+            problems.append("生产档禁止开启 DEMO_TOKEN_ISSUER（可伪造任意租户 admin token）")
+        if not cfg.AUTH_ENABLED:
+            problems.append("生产档禁止 AUTH_ENABLED=false（所有请求将落入 default 租户）")
+
     return problems
+
+
+def demo_token_issuer_enabled(cfg: Settings | None = None) -> bool:
+    """demo 签发接口是否开启：显式配置优先，否则按档位决定。
+
+    prototype 档默认开启（教学/测试可签 token），生产档默认关闭。
+    抽成函数是为了让 main.py 与 validate_runtime 共用同一套判定，不出现两处逻辑漂移。
+    """
+    cfg = cfg or settings
+    if cfg.DEMO_TOKEN_ISSUER is not None:
+        return cfg.DEMO_TOKEN_ISSUER
+    return cfg.TIER == "prototype"
