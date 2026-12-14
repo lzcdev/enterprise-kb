@@ -74,9 +74,24 @@ def get_reranker() -> Optional[Reranker]:
 
 
 def get_retriever():
-    """检索器：组装 embedder + vectorstore + namespace，供 API 层直接调用。"""
+    """检索器：按 RETRIEVAL_MODE 组装单路向量或 BM25+向量混合检索。
+
+    混合检索用装饰器包住基础 Retriever——业务层（RAGService）只认 retrieve()
+    接口，不关心内部是几路召回，换模式不需要改一行业务代码。
+    默认 vector 是为了让原型档行为与历史一致；生产档建议显式切 hybrid。
+    """
     from app.retrieval.retriever import Retriever
-    return Retriever()
+    base = Retriever()
+    mode = settings.RETRIEVAL_MODE
+    if mode == "vector":
+        return base
+    if mode == "hybrid":
+        from app.retrieval.hybrid import HybridRetriever
+        return HybridRetriever(
+            base, rrf_k=settings.RRF_K,
+            vector_k=settings.HYBRID_VECTOR_K, bm25_k=settings.HYBRID_BM25_K,
+        )
+    raise ValueError(f"未知的 RETRIEVAL_MODE: {mode}（可选 vector / hybrid）")
 
 
 def get_llm() -> Optional[LLM]:

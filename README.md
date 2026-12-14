@@ -44,6 +44,16 @@
 | `LLM_TIMEOUT_SECONDS` / `LLM_MAX_RETRIES` | `30` / `2` | — | OpenAI SDK 原生超时与重试，防上游卡顿挂死 worker |
 | `TOOL_TIMEOUT_SECONDS` | `10` | — | 单工具执行超时，兜底护栏（调用方及时返回） |
 
+**检索模式**（与档位独立组合）：
+
+| 配置项 | 默认 | 可选 | 说明 |
+|---|---|---|---|
+| `RETRIEVAL_MODE` | `vector` | `hybrid` | `hybrid` = BM25 + 向量两路召回用 RRF 融合，救回型号/订单号等精确串 |
+| `RRF_K` / `HYBRID_VECTOR_K` / `HYBRID_BM25_K` | `60` / `20` / `20` | — | RRF 平滑常数与两路召回条数 |
+
+> 混合检索的 BM25 索引按 namespace 懒建，文档数变化时自动重建；灰度期蓝绿索引各用各的索引。
+> 默认 `vector` 保持原型档零依赖与历史行为一致，生产建议显式切 `hybrid`。演示见 `scripts/show_hybrid.py`。
+
 > 内存档会话带 TTL（`SESSION_TTL_SECONDS`）与容量上限，防止被遗弃的 session_id 泄漏内存。
 > Redis 包延迟导入：prototype/CI 档零依赖；选 redis 后端才需 `pip install redis`。
 

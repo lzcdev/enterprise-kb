@@ -145,31 +145,80 @@ def rrf_fuse(rankings: list[list[ScoredChunk]], *, k: int = 60,
 class HybridRetriever:
     """把向量检索和 BM25 组合起来，对外仍是 retrieve() 一个入口。
 
-    设计要点：BM25 索引在 build() 时一次性建好（离线），query 时只做打分。
-    生产里 BM25 索引由 ES 维护，这里内存版仅验证控制流。
+    设计要点：BM25 索引按 namespace 懒建并缓存，文档数变化时自动重建。
+    生产里 BM25 索引由 ES 维护，这里内存版在进程内建，验证同一套控制流。
+
+    为什么按 namespace 分索引：蓝绿灰度期同一租户的查询可能落到不同索引，
+    两套索引的文档集合不同，共用一份 BM25 会串味。缓存键必须是 namespace。
+
+    为什么用 count 做失效信号：文档上传/删除都会改 namespace 的文档数，
+    比每次请求全量重建便宜得多。局限是"同数量替换内容"不会触发重建——
+    教学规模可接受，生产由 ES 维护索引则无此问题。
     """
 
-    def __init__(self, retriever, *, bm25_k1: float = 1.5, bm25_b: float = 0.75):
+    def __init__(self, retriever, *, bm25_k1: float = 1.5, bm25_b: float = 0.75,
+                 rrf_k: int = 60, vector_k: int = 20, bm25_k: int = 20,
+                 auto_build: bool = True):
         self.retriever = retriever
-        self.bm25 = BM25Index(k1=bm25_k1, b=bm25_b)
+        self.rrf_k = rrf_k
+        self.vector_k = vector_k
+        self.bm25_k = bm25_k
+        self.auto_build = auto_build
+        self.bm25 = BM25Index(k1=bm25_k1, b=bm25_b)  # 手动 build_bm25 用（demo/测试）
+        self._bm25_k1 = bm25_k1
+        self._bm25_b = bm25_b
+        # namespace -> (建索引时的文档数, BM25Index)
+        self._indexes: dict[str, tuple[int, BM25Index]] = {}
 
     def build_bm25(self, documents: list[ScoredChunk]) -> None:
-        """用向量库里的全部文档建 BM25 索引（离线步骤）。"""
+        """手动建 BM25 索引（离线脚本/demo 用）。retrieve 优先用自动索引。"""
         self.bm25.build(documents)
+
+    def _bm25_for(self, namespace: str) -> Optional[BM25Index]:
+        """取该 namespace 的 BM25 索引；文档数变了就重建。
+
+        没有 store（注入的 mock retriever）或未启用自动建索引时，回退到
+        build_bm25() 手动建的索引——保持旧调用方完全兼容。
+        """
+        store = getattr(self.retriever, "store", None)
+        if not self.auto_build or store is None or not hasattr(store, "all"):
+            return self.bm25 if self.bm25._built else None
+        try:
+            count = store.count(namespace)
+            cached = self._indexes.get(namespace)
+            if cached is not None and cached[0] == count:
+                return cached[1]
+            idx = BM25Index(k1=self._bm25_k1, b=self._bm25_b)
+            idx.build(store.all(namespace))
+            self._indexes[namespace] = (count, idx)
+            return idx
+        except Exception:  # noqa: BLE001 - BM25 不可用时纯向量路仍要能回答
+            return self.bm25 if self.bm25._built else None
 
     def retrieve(self, query: str, *, top_k: int = 10,
                  tenant_id: Optional[str] = None,
                  score_threshold: Optional[float] = None,
-                 vector_k: int = 20, bm25_k: int = 20) -> list[ScoredChunk]:
+                 namespace: Optional[str] = None,
+                 vector_k: Optional[int] = None,
+                 bm25_k: Optional[int] = None) -> list[ScoredChunk]:
         """两路召回 → RRF 融合 → 取 top_k。
 
-        注意阈值过滤：只在向量路做（cosine 有明确阈值），BM25 路分数无量纲阈值，
-        靠 RRF 排名自然抑制弱相关结果。
+        namespace 透传给向量底库（灰度分流必需），同时决定 BM25 用哪套索引。
+        阈值只在向量路做（cosine 有明确阈值）；BM25 路分数无量纲，靠 RRF
+        排名自然抑制弱相关结果。
         """
-        vec = self.retriever.retrieve(query, top_k=vector_k, tenant_id=tenant_id,
-                                      score_threshold=score_threshold)
-        bm25 = self.bm25.search(query, top_k=bm25_k)
-        # 两路都带 tenant 过滤：BM25 索引里只放了对应租户文档（build 时按租户建）
+        vk = self.vector_k if vector_k is None else vector_k
+        bk = self.bm25_k if bm25_k is None else bm25_k
+
+        # 显式传入 namespace 才透传：注入的轻量 mock（签名无该参数）不受影响
+        kwargs = dict(top_k=vk, tenant_id=tenant_id, score_threshold=score_threshold)
+        if namespace is not None:
+            kwargs["namespace"] = namespace
+        vec = self.retriever.retrieve(query, **kwargs)
+
+        idx = self._bm25_for(namespace or getattr(self.retriever, "namespace", ""))
+        bm25 = idx.search(query, top_k=bk) if idx is not None else []
+        # BM25 路按 tenant 过滤：索引是全 namespace 的，不能跨租户泄漏
         if tenant_id:
             bm25 = [c for c in bm25 if c.metadata.get("tenant_id") == tenant_id]
-        return rrf_fuse([vec, bm25], top_n=top_k)
+        return rrf_fuse([vec, bm25], k=self.rrf_k, top_n=top_k)

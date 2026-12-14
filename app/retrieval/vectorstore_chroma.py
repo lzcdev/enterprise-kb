@@ -74,6 +74,13 @@ class ChromaStore:
     def count(self, namespace: str) -> int:
         return self._load().get_collection(name=namespace).count()
 
+    def all(self, namespace: str) -> list[ScoredChunk]:
+        """取全库文档建 BM25 索引。只取 documents/metadatas，不取 embeddings（省带宽）。"""
+        collection = self._load().get_collection(name=namespace)
+        raw = collection.get(include=["documents", "metadatas"])
+        return [ScoredChunk(id=rid, text=text, score=0.0, metadata=meta or {})
+                for rid, text, meta in zip(raw["ids"], raw["documents"], raw["metadatas"])]
+
     def delete_by_metadata(self, namespace: str, filters: dict) -> int:
         """先 where 查询命中 id，再按 id 删除——Chroma 原生支持 metadata 过滤删除。
 

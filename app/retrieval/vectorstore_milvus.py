@@ -58,6 +58,12 @@ class MilvusStore:
         # TODO 真实实现：client.get_collection_stats(namespace)["row_count"]
         raise RuntimeError("Milvus count 未接入，见 TODO 注释")
 
+    def all(self, namespace: str) -> list[ScoredChunk]:
+        # TODO 真实实现：client.query(collection_name=namespace, filter="",
+        #      output_fields=["id", "text", "tenant_id", "doc_id", ...])，
+        #      把 metadata 字段从展平列还原成 dict；大规模场景应分批 + 只取建 BM25 所需字段。
+        raise RuntimeError("Milvus all 未接入，见 TODO 注释")
+
     def delete_by_metadata(self, namespace: str, filters: dict) -> int:
         # TODO 真实实现：把 filters 拼成 Milvus 表达式（如
         #      "tenant_id == 't1' and doc_id == 'd1'"），先 client.query 取主键
