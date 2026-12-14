@@ -72,6 +72,12 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = ""
     LLM_BASE_URL: str = "https://api.deepseek.com/v1"
     LLM_MODEL: str = "deepseek-chat"
+    # 韧性配置：LLM 是慢 IO 且按量计费，必须有超时和重试，否则一次上游卡顿
+    # 能挂住 worker（OpenAI SDK 默认 timeout 600s），或让瞬时故障直接失败。
+    LLM_TIMEOUT_SECONDS: float = 30.0
+    LLM_MAX_RETRIES: int = 2
+    # 单工具执行超时：Agent 的工具可能是任意 IO，卡住会拖死整个 worker。
+    TOOL_TIMEOUT_SECONDS: float = 10.0
 
     # ===== 视频处理配置（多模态扩展位）=====
     # 这些参数演示分层配置的思想：视频有自己的"切分参数"（按时间切），
@@ -104,10 +110,19 @@ class Settings(BaseSettings):
     ACTIVE_NAMESPACE: str | None = None
 
     # ===== 请求限流（per-tenant，防止单租户打爆 LLM 配额）=====
-    # 进程内滑动窗口实现；生产多副本应换 Redis 令牌桶（协议已抽象，见 ratelimit.py）。
+    # backend: "memory"（进程内滑动窗口，单机/原型档） / "redis"（多副本共享计数）
+    # 协议已抽象（见 ratelimit.py），换后端不改调用方。redis 包按需安装。
+    RATE_LIMIT_BACKEND: str = "memory"
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_PER_MINUTE: int = 60   # 单租户每分钟允许的请求数
     RATE_LIMIT_WINDOW_SECONDS: int = 60
+
+    # ===== 会话记忆后端 =====
+    # backend: "memory"（进程内，单机） / "redis"（多副本共享 + TTL 自动过期）
+    SESSION_STORE_BACKEND: str = "memory"
+    SESSION_TTL_SECONDS: int = 1800   # 会话 30 分钟无活动过期（防内存泄漏）
+    # Redis 连接：仅当选 redis 后端时才需要，redis 包延迟导入。
+    REDIS_URL: str = "redis://localhost:6379/0"
 
     # ===== 检索参数 =====
     TOP_K: int = 10          # 粗召回数量
@@ -158,6 +173,9 @@ BACKEND_DEPENDENCIES: dict[str, dict[str, str | None]] = {
     "VECTORSTORE_BACKEND": {"memory": None, "chroma": "chromadb", "milvus": "pymilvus"},
     "RERANK_BACKEND": {"deterministic": None, "local": "sentence_transformers", "off": None},
     "LLM_BACKEND": {"mock": None, "api": "openai", "off": None},
+    # 状态后端：memory 零依赖；redis 需 redis-py。不进 TIER 期望表（可独立组合）。
+    "SESSION_STORE_BACKEND": {"memory": None, "redis": "redis"},
+    "RATE_LIMIT_BACKEND": {"memory": None, "redis": "redis"},
 }
 
 

@@ -1,6 +1,6 @@
 """Agent 组件装配：唯一决定"造哪些工具、用哪个决策器"的地方。"""
 from app.agent.decider import build_decider
-from app.agent.memory import InMemorySessionStore
+from app.agent.memory import build_session_store
 from app.agent.runner import AgentRunner
 from app.agent.tools import CalculatorTool, CurrentTimeTool, KnowledgeSearchTool, ToolRegistry
 from app.config import settings
@@ -29,6 +29,6 @@ def build_agent(rag_service: RAGService | None = None, *, llm=None,
     return AgentRunner(
         registry=registry,
         llm=resolved_llm,
-        session_store=session_store or InMemorySessionStore(),
+        session_store=session_store or build_session_store(),
         max_iterations=max_iterations or 5,
     )

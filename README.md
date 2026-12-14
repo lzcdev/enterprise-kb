@@ -35,6 +35,18 @@
 > 原型档的哈希/启发式**只验证控制流、无语义质量**；真语义需切到 local-prod 并安装重依赖。
 > 各档位的能力边界见 [docs/PRODUCTION.md](docs/PRODUCTION.md)。
 
+**状态后端与韧性护栏**（与上述档位独立组合，按需切换）：
+
+| 配置项 | 默认 | 可选 | 说明 |
+|---|---|---|---|
+| `SESSION_STORE_BACKEND` | `memory` | `redis` | 会话记忆：多副本部署用 Redis 共享上下文 + TTL 自动过期 |
+| `RATE_LIMIT_BACKEND` | `memory` | `redis` | 限流计数：多副本共享配额，避免 N 副本放大 N 倍限额 |
+| `LLM_TIMEOUT_SECONDS` / `LLM_MAX_RETRIES` | `30` / `2` | — | OpenAI SDK 原生超时与重试，防上游卡顿挂死 worker |
+| `TOOL_TIMEOUT_SECONDS` | `10` | — | 单工具执行超时，兜底护栏（调用方及时返回） |
+
+> 内存档会话带 TTL（`SESSION_TTL_SECONDS`）与容量上限，防止被遗弃的 session_id 泄漏内存。
+> Redis 包延迟导入：prototype/CI 档零依赖；选 redis 后端才需 `pip install redis`。
+
 ## 完成进度
 
 - [x] 任务 1 项目骨架：配置（pydantic-settings）、数据契约（pydantic）、抽象接口（Protocol）、组件工厂

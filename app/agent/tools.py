@@ -12,6 +12,8 @@ from datetime import datetime
 import json
 from typing import Optional
 
+from app.agent.timeout import ToolTimeoutError, run_with_timeout
+from app.config import settings
 from app.interfaces import Tool, ToolSpec, ToolResult
 
 
@@ -134,8 +136,13 @@ class ToolRegistry:
     def specs(self) -> list[ToolSpec]:
         return [t.spec for t in self._tools.values()]
 
-    def invoke(self, call, *, tenant_id: str = "default") -> ToolResult:
-        """执行前校验：模型幻觉的工具名/缺失参数都在这里拦住，转成 Observation 回灌。"""
+    def invoke(self, call, *, tenant_id: str = "default",
+               timeout_seconds: float | None = None) -> ToolResult:
+        """执行前校验：模型幻觉的工具名/缺失参数都在这里拦住，转成 Observation 回灌。
+
+        timeout_seconds: 单工具超时；None 用配置默认值。超时转成 ToolResult.error
+        回灌给模型（而非抛异常崩掉 Agent），让模型知道这个工具失败了可换策略。
+        """
         tool = self._tools.get(call.name)
         if tool is None:
             return ToolResult(call_id=call.id, name=call.name, content="",
@@ -145,9 +152,18 @@ class ToolRegistry:
         if missing:
             return ToolResult(call_id=call.id, name=call.name, content="",
                               error=f"缺少必填参数: {missing}")
+        seconds = (settings.TOOL_TIMEOUT_SECONDS if timeout_seconds is None
+                   else timeout_seconds)
         try:
-            content = tool.invoke(call.arguments, tenant_id=tenant_id)
+            content = run_with_timeout(
+                lambda: tool.invoke(call.arguments, tenant_id=tenant_id),
+                seconds=seconds,
+                timeout_error=lambda: ToolTimeoutError(call.name, seconds),
+            )
             return ToolResult(call_id=call.id, name=call.name, content=content)
+        except TimeoutError as exc:
+            return ToolResult(call_id=call.id, name=call.name, content="",
+                              error=f"工具执行超时: {exc}")
         except Exception as exc:  # 工具异常不能让整个 Agent 崩——转成 Observation 让模型自己处理
             return ToolResult(call_id=call.id, name=call.name, content="",
                               error=f"工具执行异常: {type(exc).__name__}: {exc}")

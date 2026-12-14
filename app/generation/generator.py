@@ -14,6 +14,7 @@ MockLLM 说明：原型档零依赖实现，做"抽取式"回答（从证据里�
 import re
 from typing import Optional
 
+from app.config import settings
 from app.interfaces import LLM, ScoredChunk
 from app.models import Source
 
@@ -144,7 +145,14 @@ class OpenAILikeLLM:
             if not self.api_key:
                 raise RuntimeError("未配置 LLM_API_KEY，无法调用大模型。"
                                    "原型档可改 LLM_BACKEND=mock 零依赖跑通链路。")
-            self._client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+            # timeout/max_retries 用 SDK 原生参数：能在网络层真正中断请求，
+            # 比外层线程超时更彻底（线程超时只能让调用方先返回，后台仍挂着）。
+            self._client = OpenAI(
+                api_key=self.api_key,
+                base_url=self.base_url,
+                timeout=settings.LLM_TIMEOUT_SECONDS,
+                max_retries=settings.LLM_MAX_RETRIES,
+            )
         return self._client
 
     def generate(self, prompt: str, *, max_tokens: int = 1024) -> str:
