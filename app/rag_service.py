@@ -16,6 +16,7 @@ from app.generation.generator import build_prompt, parse_citations, verify_citat
 from app.interfaces import LLM, Reranker, ScoredChunk
 from app.models import Answer
 from app.observability.tracing import log_event
+from app.release.controller import ReleaseController
 from app.retrieval.retriever import Retriever
 from app.tenancy.registry import TenantRegistry, get_registry
 
@@ -35,12 +36,63 @@ class RAGService:
 
     def __init__(self, retriever=_UNSET, reranker=_UNSET, llm=_UNSET,
                  registry: Optional[TenantRegistry] = None,
-                 enforce_tenant: bool = False):
-        self.retriever = get_retriever() if retriever is _UNSET else retriever
+                 enforce_tenant: bool = False,
+                 enable_canary: Optional[bool] = None):
+        retriever_from_factory = retriever is _UNSET
+        self.retriever = get_retriever() if retriever_from_factory else retriever
         self.reranker = get_reranker() if reranker is _UNSET else (None if reranker is False else reranker)
         self.llm = get_llm() if llm is _UNSET else (None if llm is False else llm)
         self.registry = registry or get_registry()
         self.enforce_tenant = enforce_tenant
+        # 灰度分流只对"工厂默认构造的线上 retriever"生效：它连的是可切换的
+        # 蓝绿索引。测试/评测/脚本注入的私有 retriever 用的是固定单套索引，
+        # 若也读全局 release 状态做分流，会把查询打到不存在的 namespace 上
+        # （甚至触发加载不存在的模型）。None 时按来源自动推断，可显式覆盖。
+        self.enable_canary = (retriever_from_factory
+                              if enable_canary is None else enable_canary)
+
+    def _canary_namespace(self, tenant_id: str) -> Optional[str]:
+        """请求级灰度分流：按租户确定性地选中蓝/绿索引。
+
+        为什么必须在每请求做、而不是构造时定死：
+        Retriever 在 __init__ 时把 namespace 固定成 active_namespace()，而
+        active_namespace() 只在 fully cut over（active=green）时才变。也就是说
+        set_canary(10) 之后线上仍然是 0% 走绿——灰度形同虚设。分流必须下沉到
+        请求级，用 tenant_id 做稳定哈希，才能做到"10% 租户走新索引"。
+
+        三处容错（可用性优先，绝不因配置中心故障让问答不可用）：
+        - enable_canary=False：直接不分流（测试/评测/脚本的私有 retriever）；
+        - 发布状态未初始化：返回 None，沿用 retriever 构造时的 namespace；
+        - 任何异常（状态文件损坏等）：同样静默回退。
+        返回 None 表示"不分流"，由调用方决定是否传 namespace 参数。
+        """
+        if not self.enable_canary:
+            return None
+        try:
+            controller = ReleaseController()
+            if controller.status() is None:
+                return None
+            return controller.select_namespace(tenant_id)
+        except Exception:  # noqa: BLE001 - 分流故障不能阻断问答主链路
+            return None
+
+    def _retrieve(self, question: str, tenant_id: str, k: int, threshold: float):
+        """带灰度分流的召回，兼容不接受 namespace 参数的测试 mock。"""
+        namespace = self._canary_namespace(tenant_id)
+        if namespace is None:
+            return self.retriever.retrieve(
+                question, top_k=k, tenant_id=tenant_id, score_threshold=threshold)
+        try:
+            return self.retriever.retrieve(
+                question, top_k=k, tenant_id=tenant_id,
+                score_threshold=threshold, namespace=namespace)
+        except TypeError as exc:
+            # 注入的轻量 mock（签名无 namespace）不支持请求级分流，回退到默认索引。
+            # 只吞"意外的关键字参数"这一种，避免掩盖 retriever 内部真实的 TypeError。
+            if "namespace" not in str(exc):
+                raise
+            return self.retriever.retrieve(
+                question, top_k=k, tenant_id=tenant_id, score_threshold=threshold)
 
     def _prepare(self, question: str, tenant_id: str, top_k, top_n, score_threshold):
         """前置链路：身份校验 -> 配置 -> 召回 -> 精排 -> 拼 prompt。
@@ -62,12 +114,9 @@ class RAGService:
         n = top_n if top_n is not None else cfg.top_n
         threshold = score_threshold if score_threshold is not None else cfg.score_threshold
 
-        # ① 粗召回（已含阈值过滤）
+        # ① 粗召回（已含阈值过滤 + 请求级灰度分流）
         t1 = time.perf_counter()
-        candidates = self.retriever.retrieve(
-            question, top_k=k, tenant_id=tenant_id,
-            score_threshold=threshold,
-        )
+        candidates = self._retrieve(question, tenant_id, k, threshold)
         log_event("retrieve", tenant_id=tenant_id,
                   elapsed_ms=(time.perf_counter() - t1) * 1000,
                   candidates=len(candidates))

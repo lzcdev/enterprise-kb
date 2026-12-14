@@ -28,8 +28,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.config import settings
-from app.factory import active_namespace
-from app.ingestion.loader_pymupdf import PyMuPDFParser
+from app.factory import active_namespace, get_parser
 from app.ingestion.splitter import RecursiveSplitter, section_to_chunks
 from app.interfaces import VectorRecord
 from app.tenancy.registry import TenantRegistry
@@ -169,7 +168,9 @@ class DocumentService:
             content_hash=content_hash,
         )
         try:
-            sections = PyMuPDFParser().parse(str(path))
+            # 走工厂而非硬编码 PyMuPDF：PARSER_BACKEND=docling 时上传也能拿到
+            # 表格结构与版面信息，与离线建库流水线用同一套解析逻辑。
+            sections = get_parser().parse(str(path))
             splitter = RecursiveSplitter()
             chunks = []
             for sec in sections:
@@ -210,24 +211,21 @@ class DocumentService:
         return self.store.list(tenant_id)
 
     def delete(self, tenant_id: str, doc_id: str) -> bool:
-        """删除元数据 + 向量。向量库协议没有"按 metadata 删除"，只能整索引重建，
-        这里用了一个务实做法：从 store 内部按 id 前缀剔除（内存/Chroma 都支持，
-        Milvus 生产应改 delete(expr)）。删完元数据才算成功。
+        """删除元数据 + 向量，两者用同一个 (tenant_id, doc_id) 精确匹配。
+
+        向量删除走 VectorStore.delete_by_metadata 协议方法——不再摸具体实现的
+        私有属性（旧写法只对内存库有效，Chroma/Milvus 档会留下孤儿向量，
+        用户删了文档却仍被检索到）。namespace 取文档入库时记录的那个：
+        灰度期蓝绿索引可能各有一份，只删当前 active 会漏掉另一份。
         """
         info = self.store.get(tenant_id, doc_id)
         if not info:
             return False
         store = self.retriever.store
-        removed = 0
-        if hasattr(store, "_namespaces"):
-            # 内存实现：直接按 id 前缀删，O(n) 但教学规模够用
-            for bucket in store._namespaces.values():
-                for rid in [k for k in bucket if k.startswith(f"{tenant_id}:{doc_id}:")]:
-                    del bucket[rid]
-                    removed += 1
-        elif hasattr(store, "delete_by_metadata"):
-            removed = store.delete_by_metadata(
-                info.namespace, {"tenant_id": tenant_id, "doc_id": doc_id})
+        namespace = info.namespace or active_namespace()
+        # 蓝绿两套索引都可能存过这份文档，逐个删干净（namespace 不存在时删除返回 0）
+        for ns in {namespace, active_namespace()}:
+            store.delete_by_metadata(ns, {"tenant_id": tenant_id, "doc_id": doc_id})
         self.store.delete(tenant_id, doc_id)
         path = self.upload_dir / tenant_id / f"{doc_id}{Path(info.filename).suffix}"
         path.unlink(missing_ok=True)
