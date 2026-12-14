@@ -69,6 +69,12 @@ class InMemoryStore:
     def count(self, namespace: str) -> int:
         return len(self._namespaces.get(namespace, {}))
 
+    def all(self, namespace: str) -> list[ScoredChunk]:
+        """全库文档（score=0，BM25 只用 text + metadata，不关心向量分数）。"""
+        bucket = self._namespaces.get(namespace, {})
+        return [ScoredChunk(id=r.id, text=r.text, score=0.0, metadata=r.metadata)
+                for r in bucket.values()]
+
     def delete_by_metadata(self, namespace: str, filters: dict) -> int:
         """按 metadata 精确匹配删除，返回删除条数（与 search 的过滤语义一致）。"""
         bucket = self._namespaces.get(namespace, {})

@@ -79,6 +79,15 @@ class VectorStore(Protocol):
         filters: Optional[dict] = None,
     ) -> list[ScoredChunk]: ...
     def count(self, namespace: str) -> int: ...
+    def all(self, namespace: str) -> list[ScoredChunk]:
+        """取 namespace 内全部记录（不含向量的文本 + metadata），供 BM25 建索引。
+
+        为什么进协议：混合检索的 BM25 路要建倒排索引，必须能拿到全库文档；
+        若让 HybridRetriever 摸具体实现的私有属性，换存储档就失效（和
+        delete_by_metadata 同样的坑）。这里不返回向量，避免大对象拷贝——
+        BM25 只用 text 和 metadata（tenant_id 隔离）。
+        """
+        ...
     def delete_by_metadata(self, namespace: str, filters: dict) -> int:
         """删除 namespace 内所有 metadata 匹配 filters 的记录，返回删除条数。
 

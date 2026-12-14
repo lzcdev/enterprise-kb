@@ -129,6 +129,14 @@ class Settings(BaseSettings):
     TOP_N: int = 3           # 重排后送入 LLM 的数量
     SCORE_THRESHOLD: float = 0.3   # 相似度低于此值认为"没找到"
 
+    # ===== 检索模式 =====
+    # vector：单路向量召回（原型档默认，零依赖，行为与历史一致）
+    # hybrid：BM25 + 向量两路召回用 RRF 融合，救回"型号 XJ-200/订单号"这类精确串
+    RETRIEVAL_MODE: str = "vector"
+    RRF_K: int = 60                 # RRF 平滑常数，越大越弱化头部排名差异（论文常取 60）
+    HYBRID_VECTOR_K: int = 20       # 混合模式向量路召回数（大于 TOP_K 给融合留余量）
+    HYBRID_BM25_K: int = 20         # 混合模式 BM25 路召回数
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
