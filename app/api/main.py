@@ -27,7 +27,8 @@ from pydantic import BaseModel
 from app.agent.factory import build_agent
 from app.config import demo_token_issuer_enabled, settings, validate_runtime
 from app.models import Answer, Question
-from app.services.document_service import DocumentService, DocumentStore
+from app.services.document_service import DocumentService, build_document_store
+from app.services.ingest_tasks import IngestPipeline
 from app.observability.tracing import get_trace_id, log_event, new_trace_id
 from app.rag_service import RAGService
 from app.security.auth import TokenError, TokenPayload, issue_token, verify_token
@@ -78,9 +79,11 @@ _agent = build_agent(_service)
 
 # 文档管理服务：元数据默认落 data/uploads/documents.json（轻量持久化）；
 # 与 RAGService 共享同一个 retriever 实例，上传的向量才进当前服务的库。
-_doc_store = DocumentStore(persist_path=settings.DATA_DIR / "uploads" / "documents.json")
+_doc_store = build_document_store()
 _doc_service = DocumentService(
     retriever=_service.retriever, registry=_service.registry, store=_doc_store)
+# W1：异步建库管道。build_fn 指向文档服务的异步建库入口，共用同一套建库核心。
+_ingest_pipeline = IngestPipeline(build_fn=_doc_service.ingest_async_build)
 
 
 # ===== 反馈存储：用户点"有用/没用"落到本地 JSON，供评测看板统计 =====
@@ -439,6 +442,42 @@ async def upload_document(file: UploadFile = File(...),
     log_event("document_upload", tenant_id=identity.tenant_id,
               doc_id=info.doc_id, chunks=info.chunk_count, status=info.status)
     return info.__dict__
+
+
+@app.post("/documents/upload/async", status_code=202)
+async def upload_document_async(file: UploadFile = File(...),
+                                identity: TokenPayload = Depends(get_current_tenant)):
+    """异步上传：立即返回 202 + task_id，后台线程池建库，前端轮询任务状态。
+
+    与同步 /documents/upload 的差异：大文件不占住 worker，返回快；但建库结果
+    要轮询 /documents/tasks/{task_id} 拿。两者共用 DocumentService 的建库核心。
+    任务键含 tenant_id，A 租户猜 B 的 task_id 也查不到（复合键隔离）。
+    """
+    content = await file.read()
+    # 前置校验同步做：文件类型/大小不合法直接 400，不进线程池空跑。
+    from app.services.document_service import _safe_filename, SUPPORTED_SUFFIXES, MAX_FILE_BYTES
+    from pathlib import Path as _Path
+    filename = _safe_filename(file.filename or "unnamed")
+    if _Path(filename).suffix.lower() not in SUPPORTED_SUFFIXES:
+        raise HTTPException(status_code=400, detail="不支持的文件类型")
+    if len(content) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=400, detail="文件超过大小上限")
+
+    task = _ingest_pipeline.submit(identity.tenant_id, filename, content)
+    log_event("document_upload_async", tenant_id=identity.tenant_id,
+              task_id=task.task_id, filename=filename)
+    return {"task_id": task.task_id, "status": task.status,
+            "poll_url": f"/documents/tasks/{task.task_id}"}
+
+
+@app.get("/documents/tasks/{task_id}")
+def get_ingest_task(task_id: str,
+                    identity: TokenPayload = Depends(get_current_tenant)):
+    """查建库任务状态。复合键 (tenant_id, task_id)，越权查询返回 404。"""
+    task = _ingest_pipeline.get(identity.tenant_id, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return task.to_dict()
 
 
 @app.delete("/documents/{doc_id}")

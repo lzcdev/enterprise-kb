@@ -80,6 +80,15 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me}
       DEMO_TOKEN_ISSUER: ${DEMO_TOKEN_ISSUER:-false}
       CHROMA_PERSIST_DIR: /app/data/chroma
+      # W0：原文入对象存储、元数据落库。默认 local/json 与历史一致；
+      # 生产在 .env 里切 minio/pg 并注入真实凭证（见 docs/PRODUCTION.md）。
+      OBJECT_STORE_BACKEND: ${OBJECT_STORE_BACKEND:-local}
+      DOCUMENT_STORE_BACKEND: ${DOCUMENT_STORE_BACKEND:-json}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_PASSWORD:-minioadmin_change_me}
+      MINIO_BUCKET: ${MINIO_BUCKET:-kb-documents}
+      DOCUMENTS_PG_DSN: ${DOCUMENTS_PG_DSN:-postgresql://kb_user:dev_password_change_me@postgres:5432/enterprise_kb}
     volumes:
       - chroma_data:/app/data/chroma     # 向量库持久化到卷，容器重建不丢
       - release_data:/app/data/release   # 灰度/切流状态持久化：容器重建后切流比例与回滚窗口不丢

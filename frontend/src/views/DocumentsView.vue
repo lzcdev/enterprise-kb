@@ -139,7 +139,7 @@ import {
   Upload, UploadFilled, Document, Files, Cpu, Coin, FolderOpened, Search, Delete,
 } from '@element-plus/icons-vue'
 import {
-  getStats, listDocuments, uploadDocument, deleteDocument,
+  getStats, listDocuments, uploadDocumentAsync, getIngestTask, deleteDocument,
 } from '@/api/resources'
 import { errorMessage } from '@/api/client'
 import type { DocumentInfo, KnowledgeStats } from '@/types'
@@ -174,27 +174,50 @@ async function load() {
 function handleChange(_file: UploadFile, files: UploadFile[]) { fileList.value = files }
 function handleRemove(files: UploadFile[]) { fileList.value = files }
 
+const TERMINAL = new Set(['done', 'failed'])
+
+/** 轮询单个建库任务：每 600ms 查一次进度，终态返回。超时 3 分钟防死等。 */
+async function waitForTask(taskId: string, filename: string): Promise<{ ok: boolean; msg?: string }> {
+  const deadline = Date.now() + 180_000
+  while (Date.now() < deadline) {
+    const task = await getIngestTask(taskId)
+    progress.value = task.progress
+    if (TERMINAL.has(task.status)) {
+      return task.status === 'done'
+        ? { ok: true }
+        : { ok: false, msg: `${filename} 建索引失败：${task.error}` }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 600))
+  }
+  return { ok: false, msg: `${filename} 建库超时，请稍后在列表查看` }
+}
+
 async function doUpload() {
   uploading.value = true
   progress.value = 0
+  const files = fileList.value.filter((f) => f.raw)
   let ok = 0
-  const total = fileList.value.filter((f) => f.raw).length
-  let done = 0
-  for (const item of fileList.value) {
-    if (!item.raw) continue
-    try {
-      const info = await uploadDocument(item.raw, () => { /* axios 进度 */ })
-      ok += 1
-      if (info.status === 'failed') {
-        ElMessage.warning(`${info.filename} 建索引失败：${info.error}`)
+  try {
+    // 先并行提交所有任务（服务端线程池受 INGEST_MAX_WORKERS 限制，不会打满）
+    const submitted: { name: string; taskId: string }[] = []
+    for (const item of files) {
+      try {
+        const { task_id } = await uploadDocumentAsync(item.raw!)
+        submitted.push({ name: item.name, taskId: task_id })
+      } catch (e) {
+        ElMessage.error(`${item.name} 提交失败：${errorMessage(e)}`)
       }
-    } catch (e) {
-      ElMessage.error(`${item.name} 上传失败：${errorMessage(e)}`)
     }
-    done += 1
-    progress.value = Math.round((done / total) * 100)
+    // 逐个轮询（进度条显示当前这个的百分比；多文件时总进度按完成数折算）
+    for (let i = 0; i < submitted.length; i++) {
+      const result = await waitForTask(submitted[i].taskId, submitted[i].name)
+      if (result.ok) ok += 1
+      else if (result.msg) ElMessage.warning(result.msg)
+      progress.value = Math.round(((i + 1) / submitted.length) * 100)
+    }
+  } finally {
+    uploading.value = false
   }
-  uploading.value = false
   if (ok) {
     ElMessage.success(`成功处理 ${ok} 个文件`)
     dialogVisible.value = false
