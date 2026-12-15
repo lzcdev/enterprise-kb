@@ -25,13 +25,14 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Protocol, runtime_checkable
 
 from app.config import settings
 from app.factory import active_namespace, get_parser
 from app.ingestion.splitter import RecursiveSplitter, section_to_chunks
 from app.interfaces import VectorRecord
 from app.tenancy.registry import TenantRegistry
+from app.services.object_store import ObjectStore, LocalObjectStore, safe_object_key
 
 SUPPORTED_SUFFIXES = {".pdf", ".docx", ".md", ".txt"}
 MAX_FILE_BYTES = 20 * 1024 * 1024  # 20MB：教学项目的合理上限，生产应走对象存储+分片
@@ -57,6 +58,20 @@ def _safe_filename(name: str) -> str:
     """清洗文件名：去掉路径分隔符与控制字符，防目录穿越。"""
     name = re.sub(r"[/\\\x00-\x1f]", "_", name).strip()
     return name[:200] or "unnamed"
+
+
+@runtime_checkable
+class DocumentStoreProtocol(Protocol):
+    """文档元数据存取契约。local 档用 JSON/内存，企业档用 PostgreSQL。
+
+    为什么进协议：和 VectorStore/ObjectStore 同理——DocumentService 只认这五个
+    方法，换存储实现不改业务代码。created_at 是 float（Unix 秒），排序用它。
+    """
+    def add(self, info: DocumentInfo) -> None: ...
+    def get(self, tenant_id: str, doc_id: str) -> Optional[DocumentInfo]: ...
+    def list(self, tenant_id: str) -> list[DocumentInfo]: ...
+    def delete(self, tenant_id: str, doc_id: str) -> Optional[DocumentInfo]: ...
+    def find_by_hash(self, tenant_id: str, content_hash: str) -> Optional[DocumentInfo]: ...
 
 
 class DocumentStore:
@@ -123,11 +138,15 @@ class DocumentService:
     """上传/列举/删除/重建索引的业务编排。依赖可注入，便于测试。"""
 
     def __init__(self, retriever, registry: TenantRegistry, store: DocumentStore,
-                 *, upload_dir: Optional[Path] = None):
+                 *, upload_dir: Optional[Path] = None,
+                 object_store: Optional[ObjectStore] = None):
         self.retriever = retriever
         self.registry = registry
         self.store = store
         self.upload_dir = upload_dir or (settings.DATA_DIR / "uploads")
+        # 原文存储：默认 LocalObjectStore 指向 upload_dir，行为与历史完全一致；
+        # 企业档注入 MinIOObjectStore，原文进对象存储，多副本/重启不丢。
+        self.objects = object_store or LocalObjectStore(self.upload_dir)
 
     def _require_allowed(self, tenant_id: str, filename: str, size: int) -> str:
         """前置校验：租户身份 -> 后缀白名单 -> 大小 -> 类型权限 -> 配额。"""
@@ -142,11 +161,83 @@ class DocumentService:
         self.registry.check_ingest_allowed(tenant_id, source_type, existing)
         return source_type
 
+    @staticmethod
+    def _chunk_id(doc_id: str, index: int, content_hash: str) -> str:
+        """幂等 chunk_id：hash(doc_id + 序号 + 内容 hash)。
+
+        原来用随机 UUID，重试/重传会生成全新 id，向量库里留下重复向量（检索命中
+        同一段内容两三次）。改成确定性 hash 后同一份文档重跑建库 id 不变，upsert
+        天然覆盖——这是异步任务失败重试正确性的根基。
+        """
+        raw = f"{doc_id}:{index}:{content_hash}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+    def _embed_batched(self, embedder, texts: list[str]) -> list[list[float]]:
+        """分批 embed：一次性全量 embed 大文档会打爆内存，batch 是吞吐与稳定的平衡。"""
+        batch_size = max(1, settings.EMBED_BATCH_SIZE)
+        out: list[list[float]] = []
+        for i in range(0, len(texts), batch_size):
+            out.extend(embedder.embed(texts[i:i + batch_size]))
+        return out
+
+    def _build_index(self, info: DocumentInfo, object_key: str, content_hash: str,
+                     *, on_stage=None) -> None:
+        """建库核心：解析 → 切分 → 批量 embed → 入库。同步/异步两条路共用。
+
+        on_stage(stage, pct) 回调驱动异步任务状态机（chunking/embedding 两段）；
+        同步上传不传，行为与历史一致。
+        """
+        import tempfile
+        # 解析器要本地路径（PyMuPDF/Docling 都读文件），从对象存储取回字节
+        # 写到临时文件。local 档多一次读盘但行为一致；minio 档这是必经步骤。
+        with tempfile.NamedTemporaryFile(
+            suffix=Path(info.filename).suffix, delete=True
+        ) as tmp:
+            tmp.write(self.objects.get(object_key))
+            tmp.flush()
+            sections = get_parser().parse(tmp.name)
+        if on_stage:
+            on_stage("chunking", 40)
+
+        splitter = RecursiveSplitter()
+        chunks = []
+        for sec in sections:
+            chunks.extend(section_to_chunks(sec, splitter))
+        if not chunks:
+            raise ValueError("文件解析后没有可索引的文本内容")
+
+        if on_stage:
+            on_stage("embedding", 70)
+        embedder = self.retriever.embedder
+        namespace = active_namespace()
+        store = self.retriever.store
+        store.create_namespace(namespace, embedder.dimension)
+        vectors = self._embed_batched(embedder, [c.text for c in chunks])
+        store.upsert(namespace, [
+            VectorRecord(
+                id=f"{info.tenant_id}:{info.doc_id}:{self._chunk_id(info.doc_id, idx, content_hash)}",
+                vector=v,
+                text=c.text,
+                metadata={
+                    "embedding_model": embedder.model_id,
+                    "tenant_id": info.tenant_id,
+                    "doc_id": info.doc_id,
+                    "filename": info.filename,
+                    "page": c.meta.page if c.meta.page is not None else -1,
+                    "title_path": c.meta.title_path,
+                },
+            )
+            for idx, (c, v) in enumerate(zip(chunks, vectors))
+        ])
+        info.chunk_count = len(chunks)
+        info.namespace = namespace
+
     def upload(self, tenant_id: str, filename: str, content: bytes) -> DocumentInfo:
-        """接收字节 -> 落盘 -> 解析切分 -> 向量化 -> 入库 -> 记元数据。
+        """接收字节 -> 落盘 -> 解析切分 -> 向量化 -> 入库 -> 记元数据（同步）。
 
         幂等：同一租户上传内容完全相同的文件，直接返回已有记录，不重复占配额。
         判重用的是内容 SHA256 而非文件名——改名重传本质还是同一份知识。
+        异步场景走 ingest_async()，共用 _build_index 核心，只是不传进度回调。
         """
         filename = _safe_filename(filename)
         source_type = self._require_allowed(tenant_id, filename, len(content))
@@ -155,12 +246,10 @@ class DocumentService:
         if duplicate:
             return duplicate
 
-        # 落盘：doc_id 做文件名，避免同名文件互相覆盖；原文件名存在元数据里
+        # 原文落对象存储：key = tenant/doc_id/文件名，doc_id 做目录避免同名覆盖。
         doc_id = str(uuid.uuid4())
-        tenant_dir = self.upload_dir / tenant_id
-        tenant_dir.mkdir(parents=True, exist_ok=True)
-        path = tenant_dir / f"{doc_id}{Path(filename).suffix}"
-        path.write_bytes(content)
+        object_key = safe_object_key(tenant_id, doc_id, filename)
+        self.objects.put(object_key, content)
 
         info = DocumentInfo(
             doc_id=doc_id, tenant_id=tenant_id, filename=filename,
@@ -168,44 +257,34 @@ class DocumentService:
             content_hash=content_hash,
         )
         try:
-            # 走工厂而非硬编码 PyMuPDF：PARSER_BACKEND=docling 时上传也能拿到
-            # 表格结构与版面信息，与离线建库流水线用同一套解析逻辑。
-            sections = get_parser().parse(str(path))
-            splitter = RecursiveSplitter()
-            chunks = []
-            for sec in sections:
-                chunks.extend(section_to_chunks(sec, splitter))
-            if not chunks:
-                raise ValueError("文件解析后没有可索引的文本内容")
-
-            embedder = self.retriever.embedder
-            namespace = active_namespace()
-            store = self.retriever.store
-            store.create_namespace(namespace, embedder.dimension)
-            vectors = embedder.embed([c.text for c in chunks])
-            store.upsert(namespace, [
-                VectorRecord(
-                    id=f"{tenant_id}:{doc_id}:{c.chunk_id}",
-                    vector=v,
-                    text=c.text,
-                    metadata={
-                        "embedding_model": embedder.model_id,
-                        "tenant_id": tenant_id,
-                        "doc_id": doc_id,
-                        "filename": filename,
-                        "page": c.meta.page if c.meta.page is not None else -1,
-                        "title_path": c.meta.title_path,
-                    },
-                )
-                for c, v in zip(chunks, vectors)
-            ])
-            info.chunk_count = len(chunks)
-            info.namespace = namespace
+            self._build_index(info, object_key, content_hash)
         except Exception as exc:  # noqa: BLE001 - 上传失败要留失败状态供前端展示
             info.status = "failed"
             info.error = str(exc)[:300]
         self.store.add(info)
         return info
+
+    def ingest_async_build(self, tenant_id: str, filename: str, content: bytes,
+                           *, on_stage=None) -> dict:
+        """给异步任务管道调用的建库入口：返回 doc_id/chunk_count，支持进度回调。
+
+        与 upload 的区别：不做内容判重（任务提交时已判）、不吞异常（失败要让任务
+        状态机落 failed），这样异步路径的错误可观测。
+        """
+        filename = _safe_filename(filename)
+        source_type = self._require_allowed(tenant_id, filename, len(content))
+        content_hash = hashlib.sha256(content).hexdigest()
+        doc_id = str(uuid.uuid4())
+        object_key = safe_object_key(tenant_id, doc_id, filename)
+        self.objects.put(object_key, content)
+        info = DocumentInfo(
+            doc_id=doc_id, tenant_id=tenant_id, filename=filename,
+            source_type=source_type, size_bytes=len(content),
+            content_hash=content_hash,
+        )
+        self._build_index(info, object_key, content_hash, on_stage=on_stage)
+        self.store.add(info)
+        return {"doc_id": doc_id, "chunk_count": info.chunk_count}
 
     def list_documents(self, tenant_id: str) -> list[DocumentInfo]:
         return self.store.list(tenant_id)
@@ -227,8 +306,12 @@ class DocumentService:
         for ns in {namespace, active_namespace()}:
             store.delete_by_metadata(ns, {"tenant_id": tenant_id, "doc_id": doc_id})
         self.store.delete(tenant_id, doc_id)
-        path = self.upload_dir / tenant_id / f"{doc_id}{Path(info.filename).suffix}"
-        path.unlink(missing_ok=True)
+        # 原文同步删：key 用与上传时同一套规则重建（filename 已在元数据里）。
+        # 兼容历史数据：老记录落的是 tenant/doc_id.ext 扁平路径，若对象存储里
+        # 按新规则找不到，再尝试删老路径，避免升级后残留孤儿原文。
+        self.objects.delete(safe_object_key(tenant_id, doc_id, info.filename))
+        legacy = self.upload_dir / tenant_id / f"{doc_id}{Path(info.filename).suffix}"
+        legacy.unlink(missing_ok=True)
         return True
 
     def stats(self, tenant_id: str) -> dict:
@@ -243,3 +326,24 @@ class DocumentService:
             "namespace": active_namespace(),
             "vectorstore": self.retriever.store.name,
         }
+
+
+def build_document_store(persist_path: Optional[Path] = None) -> DocumentStoreProtocol:
+    """按配置造文档元数据存储。默认 json 保持历史行为，pg 需装 psycopg2 + 起容器。
+
+    persist_path 仅 json 档用（None 时用默认 data/uploads/documents.json）。
+    pg 档首次连接会建表，失败时抛可操作错误而不是静默降级——元数据是业务数据，
+    配了 pg 却连不上还假装成功，会导致上传的记录写不进去却返回成功。
+    """
+    backend = settings.DOCUMENT_STORE_BACKEND
+    if backend == "json":
+        path = persist_path or (settings.DATA_DIR / "uploads" / "documents.json")
+        return DocumentStore(persist_path=path)
+    if backend == "memory":
+        return DocumentStore(persist_path=None)
+    if backend == "pg":
+        from app.services.document_store_pg import PGDocumentStore
+        store = PGDocumentStore(settings.DOCUMENTS_PG_DSN)
+        store.init_schema()
+        return store
+    raise ValueError(f"未知 DOCUMENT_STORE_BACKEND: {backend}")

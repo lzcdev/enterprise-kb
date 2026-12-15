@@ -124,10 +124,32 @@ class Settings(BaseSettings):
     # Redis 连接：仅当选 redis 后端时才需要，redis 包延迟导入。
     REDIS_URL: str = "redis://localhost:6379/0"
 
+    # ===== 异步建库流水线（W1）=====
+    # 线程池并发上限：限制同时建库数，防止一次并发上传把 CPU/显存打满。
+    INGEST_MAX_WORKERS: int = 2
+    # 已完成任务保留时长（秒）：超时后 prune，防任务表无限增长。
+    INGEST_TASK_TTL_SECONDS: int = 3600
+    # 批量 embed 大小：一次性全量 embed 会打爆内存，分批是吞吐与稳定的平衡。
+    EMBED_BATCH_SIZE: int = 32
+
     # ===== 检索参数 =====
     TOP_K: int = 10          # 粗召回数量
     TOP_N: int = 3           # 重排后送入 LLM 的数量
     SCORE_THRESHOLD: float = 0.3   # 相似度低于此值认为"没找到"
+
+    # ===== 原文对象存储（与档位独立组合）=====
+    # local：落 data/uploads（历史行为，零依赖）；minio：对象存储，多副本/重启不丢。
+    OBJECT_STORE_BACKEND: str = "local"
+    MINIO_ENDPOINT: str = "localhost:9000"
+    MINIO_ACCESS_KEY: str = "minioadmin"
+    MINIO_SECRET_KEY: str = "minioadmin"
+    MINIO_BUCKET: str = "kb-documents"
+    MINIO_SECURE: bool = False
+
+    # ===== 文档元数据持久化（与档位独立组合）=====
+    # json：data/uploads/documents.json（历史行为，零依赖）；memory：纯内存；pg：PostgreSQL。
+    DOCUMENT_STORE_BACKEND: str = "json"
+    DOCUMENTS_PG_DSN: str = "postgresql://kb_user:dev_password_change_me@localhost:5432/enterprise_kb"
 
     # ===== 检索模式 =====
     # vector：单路向量召回（原型档默认，零依赖，行为与历史一致）
@@ -184,6 +206,8 @@ BACKEND_DEPENDENCIES: dict[str, dict[str, str | None]] = {
     # 状态后端：memory 零依赖；redis 需 redis-py。不进 TIER 期望表（可独立组合）。
     "SESSION_STORE_BACKEND": {"memory": None, "redis": "redis"},
     "RATE_LIMIT_BACKEND": {"memory": None, "redis": "redis"},
+    "OBJECT_STORE_BACKEND": {"local": None, "minio": "minio"},
+    "DOCUMENT_STORE_BACKEND": {"json": None, "memory": None, "pg": "psycopg2"},
 }
 
 

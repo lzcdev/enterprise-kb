@@ -30,6 +30,35 @@ export async function uploadDocument(
   return data
 }
 
+/** 异步建库任务状态（W1）：pending/parsing/chunking/embedding/done/failed。 */
+export interface IngestTask {
+  task_id: string
+  tenant_id: string
+  filename: string
+  status: string
+  progress: number
+  doc_id: string
+  chunk_count: number
+  error: string
+  created_at: number
+  updated_at: number
+}
+
+/** 异步上传：立即返回 task_id，随后轮询 getIngestTask 拿进度。 */
+export async function uploadDocumentAsync(file: File): Promise<{ task_id: string; status: string }> {
+  const form = new FormData()
+  form.append('file', file)
+  const { data } = await http.post('/documents/upload/async', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  return data
+}
+
+export async function getIngestTask(taskId: string): Promise<IngestTask> {
+  const { data } = await http.get(`/documents/tasks/${taskId}`)
+  return data
+}
+
 export async function deleteDocument(docId: string): Promise<void> {
   await http.delete(`/documents/${docId}`)
 }

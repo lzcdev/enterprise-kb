@@ -31,3 +31,22 @@ INSERT INTO tenants (tenant_id, name, status, allowed_source_types, max_document
      '{"pdf": {"chunk_size": 400}}', '{}'),
     ('startup', '初创公司', 'active', '["pdf", "md", "txt"]', 50, '{}', '{}', '{}')
 ON CONFLICT (tenant_id) DO NOTHING;
+
+-- 文档元数据（DOCUMENT_STORE_BACKEND=pg 时使用）。
+-- 与原文(MinIO)、向量(Milvus)分离：关系库只管元数据 + 建库状态，各司其职。
+-- (tenant_id, doc_id) 主键保证同一文档不重复；(tenant_id, content_hash) 索引支撑内容判重。
+CREATE TABLE IF NOT EXISTS documents (
+    doc_id        TEXT NOT NULL,
+    tenant_id     TEXT NOT NULL,
+    filename      TEXT NOT NULL DEFAULT '',
+    source_type   TEXT NOT NULL DEFAULT '',
+    size_bytes    INTEGER NOT NULL DEFAULT 0,
+    chunk_count   INTEGER NOT NULL DEFAULT 0,
+    status        TEXT NOT NULL DEFAULT 'ready',       -- ready / failed / pending 等状态机
+    error         TEXT NOT NULL DEFAULT '',
+    created_at    DOUBLE PRECISION NOT NULL DEFAULT 0, -- Unix 秒，与 DocumentInfo 一致
+    content_hash  TEXT NOT NULL DEFAULT '',            -- SHA256，内容判重
+    namespace     TEXT NOT NULL DEFAULT '',            -- 入库时的索引版本，删除按它精准删向量
+    PRIMARY KEY (tenant_id, doc_id)
+);
+CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents (tenant_id, content_hash);
