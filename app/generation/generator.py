@@ -35,15 +35,67 @@ PROMPT_TEMPLATE = """你是一个企业知识库问答助手。请严格根据�
 
 请给出回答："""
 
+# v2：在 v1 基础上强化"资料不足判定"——明确要求逐条核对证据、禁止拼接外推。
+# 两版共存支持 A/B：PROMPT_VERSION 切换，不改调用方。
+PROMPT_TEMPLATE_V2 = """你是企业知识库问答助手。严格依据【参考资料】回答，不得引入外部知识。
 
-def build_prompt(question: str, candidates: list[ScoredChunk]) -> str:
-    """把候选 chunk 编号后拼进 prompt。编号从 1 开始，与 Source 溯源一一对应。"""
+核验规则：
+1. 逐条核对：答案中每个结论都必须能在某条资料里找到原文依据。
+2. 资料不足时，明确回答"知识库中没有相关信息"，禁止推测、拼接或外推。
+3. 用 [编号] 标注每条依据，例如：退款需7天[1]。
+4. 回答简洁、用中文，不重复资料原文超过必要范围。
+
+参考资料：
+{context}
+
+问题：{question}
+
+请给出回答："""
+
+_PROMPT_REGISTRY = {"v1": PROMPT_TEMPLATE, "v2": PROMPT_TEMPLATE_V2}
+
+
+def get_prompt_template(version: str | None = None) -> str:
+    """按 PROMPT_VERSION 取模板；未知版本回退 v1（可用性优先）。"""
+    v = version or getattr(settings, "PROMPT_VERSION", "v1")
+    return _PROMPT_REGISTRY.get(v, PROMPT_TEMPLATE)
+
+
+def expand_to_parent(candidates: list[ScoredChunk]) -> list[ScoredChunk]:
+    """W2 small-to-big：把命中的子块替换成其父段全文（metadata.parent_text）。
+
+    为什么检索用子块、生成用父块：
+        子块小、语义聚焦，检索命中率更高；但子块脱离上下文，LLM 常缺主语
+        （"它质保一年"里的"它"是谁）。父段带完整语境，生成质量更好。
+        这是 ParentDocumentRetriever 的核心思想，这里用 metadata 内联父文本
+        做轻量实现——不额外查库，换实现不改调用方。
+
+    只替换 text，保留 id/score/其余 metadata，引用编号与溯源不受影响。
+    没有 parent_text 的 chunk（原型档/测试 mock）原样返回，行为不变。
+    """
+    out: list[ScoredChunk] = []
+    for c in candidates:
+        parent = c.metadata.get("parent_text") or ""
+        if parent:
+            out.append(ScoredChunk(id=c.id, text=parent, score=c.score, metadata=c.metadata))
+        else:
+            out.append(c)
+    return out
+
+
+def build_prompt(question: str, candidates: list[ScoredChunk],
+                 *, template: str | None = None) -> str:
+    """把候选 chunk 编号后拼进 prompt。编号从 1 开始，与 Source 溯源一一对应。
+
+    template 可选（W2 prompt 版本化）：不传用默认版本，保持历史调用不变。
+    """
+    tpl = template or PROMPT_TEMPLATE
     lines = [
         f"[{i}] {c.text}" + (f"（来源：{c.metadata.get('filename', '')} "
                             f"第{c.metadata.get('page')}页）" if c.metadata.get("page") else "")
         for i, c in enumerate(candidates, 1)
     ]
-    return PROMPT_TEMPLATE.format(context="\n".join(lines), question=question)
+    return tpl.format(context="\n".join(lines), question=question)
 
 
 def verify_citations(answer: str, candidates: list[ScoredChunk]) -> tuple[bool, list[int]]:

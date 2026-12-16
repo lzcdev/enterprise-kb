@@ -273,6 +273,7 @@ def ask(question: Question, identity: TokenPayload = Depends(get_current_tenant)
         q,
         tenant_id=identity.tenant_id,   # 用 token 里的身份，不信 body
         top_k=question.top_k,
+        session_id=question.session_id,  # W2：多轮指代消解句柄（默认 None 不影响单轮）
     )
     return answer
 
@@ -306,7 +307,8 @@ def ask_stream(question: Question, identity: TokenPayload = Depends(get_current_
     def event_generator():
         try:
             for piece in _service.answer_stream(q, tenant_id=identity.tenant_id,
-                                                top_k=question.top_k):
+                                                top_k=question.top_k,
+                                                session_id=question.session_id):
                 if isinstance(piece, dict) and "__sources__" in piece:
                     # 最后一段：携带引用溯源与总耗时
                     yield "data: " + json.dumps({

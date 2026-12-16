@@ -201,8 +201,9 @@ class DocumentService:
 
         splitter = RecursiveSplitter()
         chunks = []
+        with_parent = bool(getattr(settings, "SMALL_TO_BIG_ENABLED", False))
         for sec in sections:
-            chunks.extend(section_to_chunks(sec, splitter))
+            chunks.extend(section_to_chunks(sec, splitter, with_parent=with_parent))
         if not chunks:
             raise ValueError("文件解析后没有可索引的文本内容")
 
@@ -225,6 +226,8 @@ class DocumentService:
                     "filename": info.filename,
                     "page": c.meta.page if c.meta.page is not None else -1,
                     "title_path": c.meta.title_path,
+                    # small-to-big：命中子块后用父段原文喂 prompt。默认空串不占空间。
+                    "parent_text": getattr(c.meta, "parent_text", "") or "",
                 },
             )
             for idx, (c, v) in enumerate(zip(chunks, vectors))

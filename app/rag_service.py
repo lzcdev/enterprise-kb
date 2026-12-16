@@ -12,7 +12,10 @@ from typing import Optional
 
 from app.config import settings
 from app.factory import get_llm, get_reranker, get_retriever
-from app.generation.generator import build_prompt, parse_citations, verify_citations
+from app.generation.generator import (
+    build_prompt, expand_to_parent, get_prompt_template,
+    parse_citations, verify_citations,
+)
 from app.interfaces import LLM, Reranker, ScoredChunk
 from app.models import Answer
 from app.observability.tracing import log_event
@@ -37,13 +40,22 @@ class RAGService:
     def __init__(self, retriever=_UNSET, reranker=_UNSET, llm=_UNSET,
                  registry: Optional[TenantRegistry] = None,
                  enforce_tenant: bool = False,
-                 enable_canary: Optional[bool] = None):
+                 enable_canary: Optional[bool] = None,
+                 session_store=_UNSET, rewriter=_UNSET):
         retriever_from_factory = retriever is _UNSET
         self.retriever = get_retriever() if retriever_from_factory else retriever
         self.reranker = get_reranker() if reranker is _UNSET else (None if reranker is False else reranker)
         self.llm = get_llm() if llm is _UNSET else (None if llm is False else llm)
         self.registry = registry or get_registry()
         self.enforce_tenant = enforce_tenant
+        # W2 query rewrite：默认关闭（QUERY_REWRITE_ENABLED=False），零影响。
+        # 开启时从 SessionStore 取会话历史做指代消解，只改检索 query 不改用户看到的问题。
+        # 延迟构造避免 prototype 档在没有会话需求时也建存储。
+        self._session_store = session_store
+        self._rewriter = rewriter
+        # W2 检索缓存：延迟构造，默认关闭时不建立，零开销。
+        self._cache = None
+        self._cache_key_fn = None
         # 灰度分流只对"工厂默认构造的线上 retriever"生效：它连的是可切换的
         # 蓝绿索引。测试/评测/脚本注入的私有 retriever 用的是固定单套索引，
         # 若也读全局 release 状态做分流，会把查询打到不存在的 namespace 上
@@ -76,9 +88,9 @@ class RAGService:
         except Exception:  # noqa: BLE001 - 分流故障不能阻断问答主链路
             return None
 
-    def _retrieve(self, question: str, tenant_id: str, k: int, threshold: float):
-        """带灰度分流的召回，兼容不接受 namespace 参数的测试 mock。"""
-        namespace = self._canary_namespace(tenant_id)
+    def _do_retrieve(self, question: str, tenant_id: str, k: int, threshold: float,
+                     namespace: str | None):
+        """真正的召回动作（含灰度分流），从 _retrieve 抽出便于缓存层包裹。"""
         if namespace is None:
             return self.retriever.retrieve(
                 question, top_k=k, tenant_id=tenant_id, score_threshold=threshold)
@@ -94,7 +106,74 @@ class RAGService:
             return self.retriever.retrieve(
                 question, top_k=k, tenant_id=tenant_id, score_threshold=threshold)
 
-    def _prepare(self, question: str, tenant_id: str, top_k, top_n, score_threshold):
+    def _retrieve(self, question: str, tenant_id: str, k: int, threshold: float):
+        """带灰度分流 + 可选结果缓存的召回。
+
+        缓存默认关闭（RETRIEVAL_CACHE_ENABLED=False），关闭时行为与历史完全一致。
+        开启时 key 含 tenant_id + namespace + 查询参数：切流换 namespace 自动失效，
+        跨租户不会串味；缓存故障（序列化/Redis 不可用）静默回退到实时检索。
+        """
+        namespace = self._canary_namespace(tenant_id)
+
+        if not getattr(settings, "RETRIEVAL_CACHE_ENABLED", False):
+            return self._do_retrieve(question, tenant_id, k, threshold, namespace)
+
+        try:
+            if self._cache is None:  # type: ignore[attr-defined]
+                from app.retrieval.cache import build_retrieval_cache, cache_key
+                self._cache = build_retrieval_cache()  # type: ignore[attr-defined]
+                self._cache_key_fn = cache_key
+            key = self._cache_key_fn(tenant_id, namespace or "", question,  # type: ignore[attr-defined]
+                                     top_k=k, threshold=threshold)
+            hit = self._cache.get(key)  # type: ignore[attr-defined]
+            if hit is not None:
+                log_event("retrieve_cache_hit", tenant_id=tenant_id, namespace=namespace or "")
+                return hit
+        except Exception:  # noqa: BLE001 - 缓存故障回退实时检索，不能阻断问答
+            key = None
+
+        result = self._do_retrieve(question, tenant_id, k, threshold, namespace)
+        if key is not None:
+            try:
+                self._cache.set(key, result)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                pass
+        return result
+
+    def _rewrite_question(self, question: str, tenant_id: str, session_id: str | None) -> str:
+        """W2 query rewrite：用会话历史把指代问句补成独立检索句。
+
+        默认关闭（settings.QUERY_REWRITE_ENABLED=False）直接返回原句。
+        开启但无 session_id / 无历史 / 无 rewriter 时同样原样返回——
+        改写只服务"有上下文的多轮问答"，绝不因开启开关就改动单轮行为。
+
+        session_id 通过参数显式传入，不进公开方法签名：answer()/answer_stream()
+        的调用方（含全部现有测试）无需改动，需要多轮改写时由 API 层透传。
+        """
+        if not settings.QUERY_REWRITE_ENABLED or not session_id:
+            return question
+        try:
+            store = self._session_store
+            if store is _UNSET:
+                from app.agent.memory import build_session_store
+                store = build_session_store()
+                self._session_store = store
+            rewriter = self._rewriter
+            if rewriter is _UNSET:
+                from app.retrieval.rewrite import HeuristicRewriter
+                rewriter = HeuristicRewriter()
+                self._rewriter = rewriter
+            history = store.get(tenant_id, session_id)
+            rewritten = rewriter.rewrite(question, history)
+            if rewritten and rewritten != question:
+                log_event("query_rewrite", tenant_id=tenant_id,
+                          original=question, rewritten=rewritten)
+            return rewritten or question
+        except Exception:  # noqa: BLE001 - 改写是增强项，故障不能阻断问答
+            return question
+
+    def _prepare(self, question: str, tenant_id: str, top_k, top_n, score_threshold,
+                 *, session_id: str | None = None):
         """前置链路：身份校验 -> 配置 -> 召回 -> 精排 -> 拼 prompt。
 
         抽出来的原因：/ask 和 /ask/stream 必须共用完全相同的检索逻辑，
@@ -115,8 +194,10 @@ class RAGService:
         threshold = score_threshold if score_threshold is not None else cfg.score_threshold
 
         # ① 粗召回（已含阈值过滤 + 请求级灰度分流）
+        # search_question 经 rewrite 增强；返回给用户的 Answer.question 仍是原句。
         t1 = time.perf_counter()
-        candidates = self._retrieve(question, tenant_id, k, threshold)
+        search_question = self._rewrite_question(question, tenant_id, session_id)
+        candidates = self._retrieve(search_question, tenant_id, k, threshold)
         log_event("retrieve", tenant_id=tenant_id,
                   elapsed_ms=(time.perf_counter() - t1) * 1000,
                   candidates=len(candidates))
@@ -131,6 +212,13 @@ class RAGService:
                   elapsed_ms=(time.perf_counter() - t2) * 1000,
                   candidates=len(candidates))
 
+        # W2 small-to-big：命中子块后换成父段全文再喂 prompt。
+        # 替换后的 candidates 同时作为 answer_with_evidence 的证据返回，
+        # 保证 RAGAS 评测的上下文与 LLM 实际所见一致（否则分数虚高）。
+        # 默认关闭 / 无 parent_text 时 expand_to_parent 原样返回，零影响。
+        if getattr(settings, "SMALL_TO_BIG_ENABLED", False):
+            candidates = expand_to_parent(candidates)
+
         # 闸门：没有证据就不调 LLM，直接返回 —— 空上下文会逼 LLM 编造
         if not candidates:
             log_event("empty_short_circuit", tenant_id=tenant_id,
@@ -141,11 +229,14 @@ class RAGService:
                 elapsed_ms=(time.perf_counter() - t0) * 1000,
             ), None, [], t0)
 
-        return (None, build_prompt(question, candidates), candidates, t0)
+        # prompt 用改写后的 query + 版本化模板：LLM 拿到的是补全指代、可独立理解的问题。
+        return (None, build_prompt(search_question, candidates,
+                                   template=get_prompt_template()), candidates, t0)
 
     def answer_with_evidence(self, question: str, *, tenant_id: str = "default",
                              top_k: Optional[int] = None, top_n: Optional[int] = None,
-                             score_threshold: Optional[float] = None
+                             score_threshold: Optional[float] = None,
+                             session_id: Optional[str] = None
                              ) -> tuple[Answer, list[ScoredChunk]]:
         """回答并返回本次【真正送入 LLM 的证据】，供评测使用。
 
@@ -156,7 +247,8 @@ class RAGService:
             这个方法是 answer() 的超集：answer() 复用它，行为完全不变。
         """
         short, prompt, candidates, t0 = self._prepare(
-            question, tenant_id, top_k, top_n, score_threshold)
+            question, tenant_id, top_k, top_n, score_threshold,
+            session_id=session_id)
         if short is not None:
             return short, []
 
@@ -181,7 +273,8 @@ class RAGService:
 
     def answer(self, question: str, *, tenant_id: str = "default",
                top_k: Optional[int] = None, top_n: Optional[int] = None,
-               score_threshold: Optional[float] = None) -> Answer:
+               score_threshold: Optional[float] = None,
+               session_id: Optional[str] = None) -> Answer:
         """回答一个问题，返回答案 + 引用来源 + 耗时。
 
         流程：身份校验 -> 解析租户配置 -> 粗召回(top_k) -> 精排取 top_n
@@ -191,12 +284,13 @@ class RAGService:
         """
         out, _ = self.answer_with_evidence(
             question, tenant_id=tenant_id, top_k=top_k, top_n=top_n,
-            score_threshold=score_threshold)
+            score_threshold=score_threshold, session_id=session_id)
         return out
 
     def answer_stream(self, question: str, *, tenant_id: str = "default",
                       top_k: Optional[int] = None, top_n: Optional[int] = None,
-                      score_threshold: Optional[float] = None):
+                      score_threshold: Optional[float] = None,
+                      session_id: Optional[str] = None):
         """流式回答：yield 文本片段，最后 yield 一个特殊标记携带 sources。
 
         为什么不用"边生成边解析引用"？因为 [n] 引用可能在句子中间才出现，
@@ -207,7 +301,8 @@ class RAGService:
         这样 MockLLM 和所有现有实现不用改就能跑 /ask/stream。
         """
         short, prompt, candidates, t0 = self._prepare(
-            question, tenant_id, top_k, top_n, score_threshold)
+            question, tenant_id, top_k, top_n, score_threshold,
+            session_id=session_id)
         if short is not None:
             yield short.answer
             yield {"__sources__": [], "__elapsed_ms__": short.elapsed_ms}

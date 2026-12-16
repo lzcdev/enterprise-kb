@@ -76,6 +76,9 @@ services:
       VECTORSTORE_BACKEND: ${VECTORSTORE_BACKEND:-chroma}
       RERANK_BACKEND: ${RERANK_BACKEND:-local}
       LLM_BACKEND: ${LLM_BACKEND:-api}
+      # W2：生产档用混合检索（RRF），精确串召回需要 BM25 路
+      RETRIEVAL_MODE: ${RETRIEVAL_MODE:-hybrid}
+      BM25_TOKENIZER: ${BM25_TOKENIZER:-char}
       LLM_API_KEY: ${LLM_API_KEY:-}
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me}
       DEMO_TOKEN_ISSUER: ${DEMO_TOKEN_ISSUER:-false}

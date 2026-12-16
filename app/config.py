@@ -158,6 +158,21 @@ class Settings(BaseSettings):
     RRF_K: int = 60                 # RRF 平滑常数，越大越弱化头部排名差异（论文常取 60）
     HYBRID_VECTOR_K: int = 20       # 混合模式向量路召回数（大于 TOP_K 给融合留余量）
     HYBRID_BM25_K: int = 20         # 混合模式 BM25 路召回数
+    # BM25 分词器：char=字符 bigram（零依赖，历史行为）；jieba=中文分词（需装 jieba）。
+    # jieba 用延迟导入 + 失败回退 char，未装包也不会让检索崩。
+    BM25_TOKENIZER: str = "char"
+
+    # ===== 检索质量增强（W2，全部默认关闭以保持原型档行为不变）=====
+    # query rewrite：用会话历史把"它质保多久"这类指代问句补成独立检索句。
+    QUERY_REWRITE_ENABLED: bool = False
+    # small-to-big：检索用子块、prompt 喂父块，缓解"命中片段脱离上下文"。
+    SMALL_TO_BIG_ENABLED: bool = False
+    # 检索结果缓存：key 含 tenant+namespace，切流换 namespace 自动失效。
+    RETRIEVAL_CACHE_ENABLED: bool = False
+    RETRIEVAL_CACHE_BACKEND: str = "memory"   # memory / redis（redis 延迟导入）
+    RETRIEVAL_CACHE_TTL_SECONDS: int = 300
+    # prompt 模板版本：v1 为历史模板；v2 加显式"资料不足"判定规则，支持 A/B。
+    PROMPT_VERSION: str = "v1"
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -186,6 +201,8 @@ TIER_BACKEND_EXPECTATIONS: dict[str, dict[str, str]] = {
         "VECTORSTORE_BACKEND": "chroma",
         "RERANK_BACKEND": "local",
         "LLM_BACKEND": "api",
+        # 生产档要求混合检索：精确串（型号/订单号）单路向量救不回来。
+        "RETRIEVAL_MODE": "hybrid",
     },
     "enterprise": {
         "PARSER_BACKEND": "docling",
@@ -193,6 +210,7 @@ TIER_BACKEND_EXPECTATIONS: dict[str, dict[str, str]] = {
         "VECTORSTORE_BACKEND": "milvus",
         "RERANK_BACKEND": "local",
         "LLM_BACKEND": "api",
+        "RETRIEVAL_MODE": "hybrid",
     },
 }
 
@@ -208,6 +226,8 @@ BACKEND_DEPENDENCIES: dict[str, dict[str, str | None]] = {
     "RATE_LIMIT_BACKEND": {"memory": None, "redis": "redis"},
     "OBJECT_STORE_BACKEND": {"local": None, "minio": "minio"},
     "DOCUMENT_STORE_BACKEND": {"json": None, "memory": None, "pg": "psycopg2"},
+    # jieba 是可选增强：配了 jieba 没装包会启动自检提示，运行时仍回退 char 不崩。
+    "BM25_TOKENIZER": {"char": None, "jieba": "jieba"},
 }
 
 

@@ -48,11 +48,24 @@
 
 | 配置项 | 默认 | 可选 | 说明 |
 |---|---|---|---|
-| `RETRIEVAL_MODE` | `vector` | `hybrid` | `hybrid` = BM25 + 向量两路召回用 RRF 融合，救回型号/订单号等精确串 |
+| `RETRIEVAL_MODE` | `vector` | `hybrid` | `hybrid` = BM25 + 向量两路召回用 RRF 融合，救回型号/订单号等精确串；生产档（local-prod/enterprise）由启动自检要求 `hybrid` |
 | `RRF_K` / `HYBRID_VECTOR_K` / `HYBRID_BM25_K` | `60` / `20` / `20` | — | RRF 平滑常数与两路召回条数 |
+| `BM25_TOKENIZER` | `char` | `jieba` | BM25 分词器：`char` 字符 bigram（零依赖，精确串整体保留）；`jieba` 中文分词（需装包，未装自动回退 `char`） |
 
 > 混合检索的 BM25 索引按 namespace 懒建，文档数变化时自动重建；灰度期蓝绿索引各用各的索引。
 > 默认 `vector` 保持原型档零依赖与历史行为一致，生产建议显式切 `hybrid`。演示见 `scripts/show_hybrid.py`。
+
+**检索质量增强**（W2，全部默认关闭，按需开启）：
+
+| 配置项 | 默认 | 可选 | 说明 |
+|---|---|---|---|
+| `QUERY_REWRITE_ENABLED` | `false` | `true` | 用会话历史把"它质保多久"补成独立检索句；需请求带 `session_id`，改写只影响检索 query 不改用户看到的问题 |
+| `SMALL_TO_BIG_ENABLED` | `false` | `true` | 检索用子块、prompt 喂父段全文，缓解命中片段脱离上下文；入库时多存一份父文本 |
+| `RETRIEVAL_CACHE_ENABLED` / `RETRIEVAL_CACHE_BACKEND` | `false` / `memory` | `true` / `redis` | 召回结果缓存，key 含 tenant + namespace + 查询参数，切流换 namespace 自动失效 |
+| `RETRIEVAL_CACHE_TTL_SECONDS` | `300` | — | 缓存条目存活时长 |
+| `PROMPT_VERSION` | `v1` | `v2` | prompt 模板版本：`v2` 强化资料不足判定（逐条核对/禁止外推），支持 A/B |
+
+> 五项增强均为"新增开关 + 默认关闭"：prototype 零依赖档与历史行为完全一致，故障一律静默回退到基础链路。
 
 > 内存档会话带 TTL（`SESSION_TTL_SECONDS`）与容量上限，防止被遗弃的 session_id 泄漏内存。
 > Redis 包延迟导入：prototype/CI 档零依赖；选 redis 后端才需 `pip install redis`。
