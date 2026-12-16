@@ -14,9 +14,11 @@ BM25 原理（能自己推导）：
     直觉：一个词越稀有、在文档里出现越集中、文档越短，越能说明这篇文档相关。
 
 中文分词问题：
-    标准 BM25 要先把文本切成词。装 jieba 最简单，但为保持零依赖，
-    这里用**字符 bigram**（相邻两字）当"词"——"退款政策"→["退款","款政","政策"]。
-    对中文这种黏着语言效果不差，且完全不依赖分词库。生产建议换 jieba/IK。
+    标准 BM25 要先把文本切成词。默认用**字符 bigram**（相邻两字）当"词"——
+    "退款政策"→["退款","款政","政策"]，零依赖且精确串（型号/订单号）整体保留。
+    配置 BM25_TOKENIZER=jieba 可切中文词（需装 jieba），延迟导入 + 失败回退
+    char，未装包也不会让检索崩。精确串无论哪种模式都整体保留——这是 BM25
+    救回向量检索的关键，不能被分词拆散。
 
 RRF 融合（Reciprocal Rank Fusion）：
     两路检索的分数**量纲不同**（BM25 可正可负无上界，cosine 在 -1~1），
@@ -29,28 +31,64 @@ import re
 from collections import Counter
 from typing import Optional
 
+from app.config import settings
 from app.interfaces import ScoredChunk
 
+# jieba 是否可用：模块加载时探测一次，延迟导入避免 prototype 档强依赖。
+# None 表示还没探测，True/False 缓存结果；未装时用 None→False 回退 char。
+_JIEBA_AVAILABLE: bool | None = None
 
-def tokenize(text: str) -> list[str]:
-    """中文友好的 tokenize：连续英文/数字整体保留，中文按字符 bigram。
 
-    "XJ-200退款" → ["xj", "200", "退", "退款", "款"] 之类。
-    精确串（型号、订单号）作为整体 token，是 BM25 能救回向量检索的关键。
-    """
-    text = text.lower()
-    tokens = []
-    for seg in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", text):
+def _jieba_available() -> bool:
+    global _JIEBA_AVAILABLE
+    if _JIEBA_AVAILABLE is None:
+        import importlib.util
+        _JIEBA_AVAILABLE = importlib.util.find_spec("jieba") is not None
+    return _JIEBA_AVAILABLE
+
+
+def _tokenize_char(text_lower: str) -> list[str]:
+    """字符 bigram：连续英文/数字整体保留，中文按相邻两字切。历史默认行为。"""
+    tokens: list[str] = []
+    for seg in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", text_lower):
         if re.match(r"^[a-z0-9]+$", seg):
             tokens.append(seg)
-    # 中文单字流 → bigram
-    han = re.findall(r"[\u4e00-\u9fff]+", text)
+    han = re.findall(r"[\u4e00-\u9fff]+", text_lower)
     for run in han:
         if len(run) == 1:
             tokens.append(run)
         else:
             tokens.extend(run[i:i + 2] for i in range(len(run) - 1))
     return tokens
+
+
+def _tokenize_jieba(text_lower: str) -> list[str]:
+    """jieba 分词：连续英文/数字仍整体保留，中文串交给 jieba 切词。"""
+    import jieba  # 延迟导入：只在配置选中且确认可用时才走这里
+    tokens: list[str] = []
+    # 先按"中文串 / 英数串"分段，英数整体保留（精确串不拆）
+    for seg in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]+", text_lower):
+        if re.match(r"^[a-z0-9]+$", seg):
+            tokens.append(seg)
+        else:
+            tokens.extend(w for w in jieba.lcut(seg) if w.strip())
+    return tokens
+
+
+def tokenize(text: str) -> list[str]:
+    """中文友好的 tokenize：精确串整体保留 + 中文分词（默认 char bigram）。
+
+    "XJ-200退款" → ["xj", "200", "退", "退款", "款"] 之类。
+    精确串（型号、订单号）无论哪种模式都整体 token，BM25 靠它救回向量检索。
+    """
+    text_lower = text.lower()
+    mode = getattr(settings, "BM25_TOKENIZER", "char")
+    if mode == "jieba" and _jieba_available():
+        try:
+            return _tokenize_jieba(text_lower)
+        except Exception:  # noqa: BLE001 - 分词故障回退 char，检索不能崩
+            return _tokenize_char(text_lower)
+    return _tokenize_char(text_lower)
 
 
 class BM25Index:

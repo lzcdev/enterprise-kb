@@ -80,30 +80,35 @@ class RecursiveSplitter:
         return chunks
 
 
-def section_to_chunks(section: ParsedSection, splitter: RecursiveSplitter | None = None) -> list[Chunk]:
+def section_to_chunks(section: ParsedSection, splitter: RecursiveSplitter | None = None,
+                      *, with_parent: bool = False) -> list[Chunk]:
     """把一个 ParsedSection 转成多个 Chunk，并把标题上下文拼进文本开头。
 
     为什么拼标题：只切正文的话，检索到的 chunk 脱离语境，LLM 不知道它属于哪一节。
     拼上 [标题 > 子标题] 前缀能显著提升检索命中率和答案质量。
+
+    with_parent=True（W2 small-to-big）：把整个 section 原文写入每个 chunk 的
+    metadata["_parent_text"]，供检索命中子块后喂给 LLM 完整父上下文。
+    默认 False——多存一份父文本有冗余，默认不开；入库侧按 SMALL_TO_BIG_ENABLED 决定。
     """
     splitter = splitter or RecursiveSplitter()
     chunks: list[Chunk] = []
+    parent_text = section.text if with_parent else None
     for piece in splitter.split(section.text):
         prefix = f"[{section.title_path}] " if section.title_path else ""
-        chunks.append(Chunk(
-            text=prefix + piece,
-            meta=DocumentMeta(
-                filename=section.metadata.get("filename", "unknown"),
-                source_type=section.source_type,  # type: ignore[arg-type]
-                page=section.page,
-                title_path=section.title_path,
-                # 音视频时间戳透传：视频 section 的 metadata 里带 start_ms/end_ms，
-                # 这里把它们带进 DocumentMeta，最终随 Source 返回给前端做跳转播放。
-                # 文档 section 没有这两个字段，就是 None，完全兼容。
-                start_ms=section.metadata.get("start_ms"),
-                end_ms=section.metadata.get("end_ms"),
-            ),
-        ))
+        meta = DocumentMeta(
+            filename=section.metadata.get("filename", "unknown"),
+            source_type=section.source_type,  # type: ignore[arg-type]
+            page=section.page,
+            title_path=section.title_path,
+            # 音视频时间戳透传：视频 section 的 metadata 里带 start_ms/end_ms，
+            # 这里把它们带进 DocumentMeta，最终随 Source 返回给前端做跳转播放。
+            # 文档 section 没有这两个字段，就是 None，完全兼容。
+            start_ms=section.metadata.get("start_ms"),
+            end_ms=section.metadata.get("end_ms"),
+            parent_text=parent_text or "",
+        )
+        chunks.append(Chunk(text=prefix + piece, meta=meta))
     return chunks
 
 

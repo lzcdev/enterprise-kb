@@ -27,6 +27,9 @@ class DocumentMeta(BaseModel):
     # 两者可共存：一个 chunk 要么来自文档页码，要么来自音视频时间段。
     start_ms: Optional[int] = None
     end_ms: Optional[int] = None
+    # W2 small-to-big：命中子块后可喂给 LLM 的父段全文。默认空串，
+    # 只有 SMALL_TO_BIG_ENABLED 开启时切分器才填，向后兼容。
+    parent_text: str = ""
 
 
 class Chunk(BaseModel):
@@ -65,6 +68,10 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=1000, description="用户问题")
     tenant_id: str = "default"
     top_k: Optional[int] = Field(default=None, ge=1, le=100)
+    # 多轮会话句柄（可选）：配合 QUERY_REWRITE_ENABLED 做指代消解。
+    # 不传就是单轮；传了也从 SessionStore 的 (tenant_id, session_id) 复合键取历史，
+    # 无法越权看到其他租户的同名会话。
+    session_id: Optional[str] = Field(default=None, max_length=200)
 
 
 class Answer(BaseModel):
