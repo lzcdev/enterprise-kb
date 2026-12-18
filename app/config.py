@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     EMBEDDING_DIM: int = 1024                         # 0.6B 原生维度，支持 MRL 截断
     # 指令感知：Qwen3 加指令可提升 1~5% 检索效果
     EMBEDDING_QUERY_INSTRUCTION: str = "Given a user question, retrieve relevant passages that answer it"
+    # W3 推理分离：embedding 可独立部署（vLLM/TEI），与 LLM 不必同一端点。
+    # 留空表示回退到 LLM_BASE_URL（保持历史行为与单端点部署兼容）。
+    EMBEDDING_BASE_URL: str = ""
 
     # ===== Rerank 配置（企业档/本地生产档启用）=====
     RERANK_ENABLED: bool = True
@@ -76,6 +79,12 @@ class Settings(BaseSettings):
     # 能挂住 worker（OpenAI SDK 默认 timeout 600s），或让瞬时故障直接失败。
     LLM_TIMEOUT_SECONDS: float = 30.0
     LLM_MAX_RETRIES: int = 2
+    # W3 熔断：上游 LLM 连续失败时快速失败，避免每个请求都等满 timeout
+    # 把 worker 线程池耗尽（超时是单请求保护，熔断是全局保护）。
+    LLM_CIRCUIT_ENABLED: bool = False   # 默认关闭，prototype 档零影响
+    LLM_CIRCUIT_FAILURE_THRESHOLD: int = 5      # 连续失败多少次后打开熔断
+    LLM_CIRCUIT_COOLDOWN_SECONDS: float = 60.0  # 打开后冷却多久进半开试探
+    LLM_CIRCUIT_HALF_OPEN_CALLS: int = 1        # 半开态放几个试探请求
     # 单工具执行超时：Agent 的工具可能是任意 IO，卡住会拖死整个 worker。
     TOOL_TIMEOUT_SECONDS: float = 10.0
 
@@ -203,6 +212,9 @@ TIER_BACKEND_EXPECTATIONS: dict[str, dict[str, str]] = {
         "LLM_BACKEND": "api",
         # 生产档要求混合检索：精确串（型号/订单号）单路向量救不回来。
         "RETRIEVAL_MODE": "hybrid",
+        # W3 状态外置：多副本部署时进程内会话/限流各记各的，必须共享 Redis。
+        "SESSION_STORE_BACKEND": "redis",
+        "RATE_LIMIT_BACKEND": "redis",
     },
     "enterprise": {
         "PARSER_BACKEND": "docling",
@@ -211,6 +223,8 @@ TIER_BACKEND_EXPECTATIONS: dict[str, dict[str, str]] = {
         "RERANK_BACKEND": "local",
         "LLM_BACKEND": "api",
         "RETRIEVAL_MODE": "hybrid",
+        "SESSION_STORE_BACKEND": "redis",
+        "RATE_LIMIT_BACKEND": "redis",
     },
 }
 

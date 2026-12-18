@@ -39,11 +39,12 @@ def get_embedder() -> Embedder:
         )
     if backend == "api":
         from app.retrieval.embedding_api import ApiEmbedder
+        # W3 推理分离：embedding 可独立端点；留空回退 LLM_BASE_URL 保持兼容。
         return ApiEmbedder(
             model_name=settings.EMBEDDING_MODEL,
             dimension=settings.EMBEDDING_DIM,
             api_key=settings.LLM_API_KEY,
-            base_url=settings.LLM_BASE_URL,
+            base_url=settings.EMBEDDING_BASE_URL or settings.LLM_BASE_URL,
         )
     if backend == "deterministic":
         from app.retrieval.embedding_local import DeterministicEmbedder
@@ -95,14 +96,34 @@ def get_retriever():
 
 
 def get_llm() -> Optional[LLM]:
-    """按 LLM_BACKEND 选生成实现；mock 档零依赖验证控制流。"""
+    """按 LLM_BACKEND 选生成实现；mock 档零依赖验证控制流。
+
+    W3：生产档可开熔断（LLM_CIRCUIT_ENABLED），包一层 CircuitBreakerLLM
+    保护 worker 池；默认关闭，prototype 档与现有行为一致。
+    """
     from app.generation.generator import get_llm as _build
-    return _build(
+    llm = _build(
         backend=settings.LLM_BACKEND,
         api_key=settings.LLM_API_KEY,
         base_url=settings.LLM_BASE_URL,
         model=settings.LLM_MODEL,
     )
+    if llm is None or not getattr(settings, "LLM_CIRCUIT_ENABLED", False):
+        return llm
+    from app.generation.circuit_breaker import CircuitBreaker
+    from app.generation.generator import CircuitBreakerLLM
+    from app.observability.tracing import log_event
+
+    def on_change(state: str) -> None:
+        log_event("llm_circuit_state", state=state)
+
+    breaker = CircuitBreaker(
+        failure_threshold=settings.LLM_CIRCUIT_FAILURE_THRESHOLD,
+        cooldown_seconds=settings.LLM_CIRCUIT_COOLDOWN_SECONDS,
+        half_open_calls=settings.LLM_CIRCUIT_HALF_OPEN_CALLS,
+        on_change=on_change,
+    )
+    return CircuitBreakerLLM(llm, breaker)
 
 
 def active_namespace() -> str:

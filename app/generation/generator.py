@@ -266,6 +266,46 @@ class MockLLM:
         return f"{first_sentence}。[{best_num}]"
 
 
+class CircuitBreakerLLM:
+    """W3 熔断装饰器：包住任意 LLM，连续失败时快速失败以保护 worker 池。
+
+    为什么用装饰器而非改 OpenAILikeLLM 内部：
+        - MockLLM/测试注入的假 LLM 不用改就能被保护；
+        - 熔断是横切关注点，与被包装的生成实现解耦（Protocol 风格）；
+        - 不开启时工厂直接返回原实例，零开销。
+
+    熔断打开时抛 CircuitOpenError，由 RAGService 捕获降级为检索片段。
+    """
+
+    def __init__(self, inner: LLM, breaker):
+        self._inner = inner
+        self._breaker = breaker
+        self.model_id = getattr(inner, "model_id", "circuit-wrapped")
+
+    @property
+    def breaker(self):
+        """暴露熔断状态，供监控/测试读取（不进 LLM 协议）。"""
+        return self._breaker
+
+    def generate(self, prompt: str, *, max_tokens: int = 1024) -> str:
+        return self._breaker.call(lambda: self._inner.generate(
+            prompt, max_tokens=max_tokens))
+
+    def generate_stream(self, prompt: str, *, max_tokens: int = 1024):
+        """流式：先试探性调用一次底层流构造函数，之后逐 token yield。
+
+        熔断保护的是"能否开始这次生成"——流一旦建立，后续 token 由底层 SDK 控制。
+        流中途失败仍由 RAGService 的 try/except 兜底（降级发生在最终答案层）。
+        """
+        def _open_stream():
+            # 直接消费成列表会在熔断保护内完成整个流——对长回答不划算。
+            # 这里只验证"能拿到迭代器"，实际迭代在熔断保护外进行。
+            return self._inner.generate_stream(prompt, max_tokens=max_tokens)
+
+        stream = self._breaker.call(_open_stream)
+        yield from stream
+
+
 def get_llm(backend: str = "mock", *, api_key: str = "",
             base_url: str = "https://api.deepseek.com/v1",
             model: str = "deepseek-chat") -> Optional[LLM]:

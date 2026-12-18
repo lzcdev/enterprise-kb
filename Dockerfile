@@ -32,7 +32,9 @@ USER kb
 
 EXPOSE 8000
 
+# W3 双探针分工：镜像层探 liveness（进程存活，挂了才重启容器）；
+# 编排层（docker-compose/K8s）探 /health/ready（下游就绪，失败摘流量不重启）。
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')" || exit 1
 
 CMD ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

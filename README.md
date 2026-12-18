@@ -28,9 +28,9 @@
 
 | 档位 | 解析 | Embedding | 向量库 | 重排 | 状态 |
 |---|---|---|---|---|---|
-| prototype | PyMuPDF | 确定性哈希（无语义） | 内存字典 | 关键词启发式 | 默认档，零依赖跑通全链路 |
-| local-prod | Docling | Qwen3-Embedding-0.6B | Chroma | Qwen3-Reranker | 接口就绪，需装 torch |
-| enterprise | Docling Serve | Qwen3-8B + vLLM | Milvus | vLLM Rerank | 骨架，留生产接入点 |
+| prototype | PyMuPDF | 确定性哈希（无语义） | 内存字典 | 关键词启发式 | 内存会话/限流，零依赖跑通全链路 |
+| local-prod | Docling | Qwen3-Embedding-0.6B | Chroma | Qwen3-Reranker | Redis 共享状态（W3 启动自检要求） |
+| enterprise | Docling Serve | Qwen3-8B + vLLM | Milvus | vLLM Rerank | Redis 共享状态（W3 启动自检要求） |
 
 > 原型档的哈希/启发式**只验证控制流、无语义质量**；真语义需切到 local-prod 并安装重依赖。
 > 各档位的能力边界见 [docs/PRODUCTION.md](docs/PRODUCTION.md)。
@@ -43,6 +43,15 @@
 | `RATE_LIMIT_BACKEND` | `memory` | `redis` | 限流计数：多副本共享配额，避免 N 副本放大 N 倍限额 |
 | `LLM_TIMEOUT_SECONDS` / `LLM_MAX_RETRIES` | `30` / `2` | — | OpenAI SDK 原生超时与重试，防上游卡顿挂死 worker |
 | `TOOL_TIMEOUT_SECONDS` | `10` | — | 单工具执行超时，兜底护栏（调用方及时返回） |
+
+**韧性与探针**（W3）：
+
+| 配置项 | 默认 | 可选 | 说明 |
+|---|---|---|---|
+| `LLM_CIRCUIT_ENABLED` | `false` | `true` | LLM 熔断：连续失败跳闸后快速失败，避免 worker 池被拖垮；打开时降级为返回检索片段（答案带 `degraded=true`） |
+| `LLM_CIRCUIT_FAILURE_THRESHOLD` / `_COOLDOWN_SECONDS` / `_HALF_OPEN_CALLS` | `5` / `60` / `1` | — | 熔断参数：连续失败阈值 / 冷却时长 / 半开试探请求数 |
+| `EMBEDDING_BASE_URL` | 空 | URL | embedding 独立部署端点；留空回退 `LLM_BASE_URL`（单端点部署兼容） |
+| 探针端点 | — | — | `/health/live` 进程存活（挂了才重启）、`/health/ready` 下游就绪（失败 503 摘流量，不重启）；原 `/health` 保留兼容 |
 
 **检索模式**（与档位独立组合）：
 

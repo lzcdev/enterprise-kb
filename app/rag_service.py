@@ -12,6 +12,7 @@ from typing import Optional
 
 from app.config import settings
 from app.factory import get_llm, get_reranker, get_retriever
+from app.generation.circuit_breaker import CircuitOpenError
 from app.generation.generator import (
     build_prompt, expand_to_parent, get_prompt_template,
     parse_citations, verify_citations,
@@ -233,6 +234,22 @@ class RAGService:
         return (None, build_prompt(search_question, candidates,
                                    template=get_prompt_template()), candidates, t0)
 
+    @staticmethod
+    def _degraded_answer(candidates: list[ScoredChunk], elapsed_ms: float) -> Answer:
+        """W3 熔断降级的答案：直接把检索片段拼出来，不调 LLM。
+
+        为什么返回片段而非报错：上游 LLM 挂了，但检索链路是健康的——
+        对用户来说"看到相关原文"远好于"服务不可用"。每段带 [n] 引用，
+        走同一套 parse_citations 溯源，前端展示与正常答案一致。
+        明确标注"生成服务暂不可用"，不伪装成 LLM 生成的答案（诚实原则）。
+        """
+        lines = [f"[{i}] {c.text}" for i, c in enumerate(candidates, 1)]
+        answer = ("生成服务暂时不可用，以下为检索到的相关资料：\n"
+                  + "\n".join(lines))
+        sources = parse_citations(answer, candidates, verify=False)
+        return Answer(answer=answer, sources=sources, question="",
+                      elapsed_ms=elapsed_ms, degraded=True)
+
     def answer_with_evidence(self, question: str, *, tenant_id: str = "default",
                              top_k: Optional[int] = None, top_n: Optional[int] = None,
                              score_threshold: Optional[float] = None,
@@ -254,7 +271,16 @@ class RAGService:
 
         # ③ 拼 prompt + ④ 生成
         t3 = time.perf_counter()
-        raw = self.llm.generate(prompt)
+        try:
+            raw = self.llm.generate(prompt)
+        except CircuitOpenError as exc:
+            # W3 熔断打开：上游 LLM 已判定不可用，不重试、不等超时，直接降级。
+            log_event("llm_circuit_degraded", tenant_id=tenant_id, reason=str(exc),
+                      elapsed_ms=(time.perf_counter() - t3) * 1000)
+            out = self._degraded_answer(candidates,
+                                        (time.perf_counter() - t0) * 1000)
+            out.question = question
+            return out, candidates
         log_event("generate", tenant_id=tenant_id,
                   elapsed_ms=(time.perf_counter() - t3) * 1000,
                   model=self.llm.model_id)
@@ -310,16 +336,33 @@ class RAGService:
 
         t3 = time.perf_counter()
         stream_fn = getattr(self.llm, "generate_stream", None)
-        if stream_fn is None:
-            # 降级路径：模型没有流式能力，一次性生成后整段输出
-            raw = self.llm.generate(prompt)
-            yield raw
-        else:
-            pieces = []
-            for piece in stream_fn(prompt):
-                pieces.append(piece)
-                yield piece
-            raw = "".join(pieces)
+        emitted = False  # 是否已向客户端吐过字（决定是否整段降级）
+        try:
+            if stream_fn is None:
+                # 降级路径：模型没有流式能力，一次性生成后整段输出
+                raw = self.llm.generate(prompt)
+                yield raw
+                emitted = True
+            else:
+                pieces = []
+                for piece in stream_fn(prompt):
+                    pieces.append(piece)
+                    yield piece
+                    emitted = True
+                raw = "".join(pieces)
+        except CircuitOpenError as exc:
+            # W3 熔断：流建立/迭代时跳闸。若尚未输出任何片段可整段降级；
+            # 已输出部分片段时追加降级说明（不能撤回已推的字，保持流语义诚实）。
+            log_event("llm_circuit_degraded_stream", tenant_id=tenant_id,
+                      reason=str(exc))
+            degraded = self._degraded_answer(
+                candidates, (time.perf_counter() - t0) * 1000)
+            degraded.question = question
+            yield (degraded.answer if not emitted else "\n\n" + degraded.answer)
+            yield {"__sources__": [s.model_dump() for s in degraded.sources],
+                   "__elapsed_ms__": degraded.elapsed_ms,
+                   "__degraded__": True}
+            return
 
         log_event("generate_stream", tenant_id=tenant_id,
                   elapsed_ms=(time.perf_counter() - t3) * 1000,
