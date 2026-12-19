@@ -250,8 +250,32 @@ def create_demo_token(req: TokenRequest):
 
 @app.get("/health")
 def health():
-    """健康检查：K8s 探针 / 负载均衡探活用。"""
+    """健康检查：K8s 探针 / 负载均衡探活用。保留原接口向后兼容。"""
     return {"status": "ok"}
+
+
+@app.get("/health/live")
+def health_live():
+    """Liveness：进程存活即 200。挂了才重启容器，不探下游依赖。"""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
+def health_ready():
+    """Readiness：下游依赖就绪才 200，否则 503（K8s 会摘流量但不重启）。
+
+    只探当前配置实际选中的后端：prototype 全内存档无需任何外部服务，直接 ok。
+    """
+    from app.observability.healthcheck import check_readiness
+
+    ok, checks = check_readiness()
+    if not ok:
+        log_event("readiness_failed", checks=checks)
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "checks": checks},
+        )
+    return {"status": "ready", "checks": checks}
 
 
 @app.post("/ask", response_model=Answer)

@@ -31,8 +31,16 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
-    # 生产要加 requirepass，并用 Secret 注入
-    command: redis-server --appendonly yes
+    # W3：requirepass 防止未授权访问（会话/限流计数可被任意篡改）。
+    # 密码从环境变量/Secret 注入，默认值仅供本地开发，生产必须覆盖。
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-dev_redis_change_me}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_PASSWORD ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-dev_redis_change_me}
 
   chroma:
     image: chromadb/chroma:latest
@@ -92,6 +100,14 @@ services:
       MINIO_SECRET_KEY: ${MINIO_PASSWORD:-minioadmin_change_me}
       MINIO_BUCKET: ${MINIO_BUCKET:-kb-documents}
       DOCUMENTS_PG_DSN: ${DOCUMENTS_PG_DSN:-postgresql://kb_user:dev_password_change_me@postgres:5432/enterprise_kb}
+      # W3 状态外置：多副本共享会话/限流计数（TIER=local-prod 档启动自检要求 redis）。
+      SESSION_STORE_BACKEND: ${SESSION_STORE_BACKEND:-redis}
+      RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-redis}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-dev_redis_change_me}@redis:6379/0
+      # W3 熔断 + 推理分离：上游 LLM 熔断降级；embedding 可独立部署（留空回退 LLM_BASE_URL）。
+      LLM_CIRCUIT_ENABLED: ${LLM_CIRCUIT_ENABLED:-true}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
     volumes:
       - chroma_data:/app/data/chroma     # 向量库持久化到卷，容器重建不丢
       - release_data:/app/data/release   # 灰度/切流状态持久化：容器重建后切流比例与回滚窗口不丢
@@ -99,7 +115,14 @@ services:
       postgres:
         condition: service_healthy      # 等 PG 真正接受连接，而非"容器已启动"
       redis:
-        condition: service_started
+        condition: service_healthy      # W3：等 Redis 真正可 ping，而非仅启动
+    healthcheck:
+      # W3 双探针：readiness 探下游依赖（PG/Redis/向量库），失败则摘流量。
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8000/health/ready',timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     # 生产不要暴露 demo 签发接口；本地教学可设 DEMO_TOKEN_ISSUER=true
 
 volumes:

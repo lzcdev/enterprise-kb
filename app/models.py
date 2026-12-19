@@ -80,3 +80,5 @@ class Answer(BaseModel):
     sources: list[Source] = []
     question: str
     elapsed_ms: float = 0.0      # 端到端耗时，用于观测
+    # W3 熔断降级：True 表示答案来自检索片段而非 LLM 生成（前端可提示用户）。
+    degraded: bool = False
