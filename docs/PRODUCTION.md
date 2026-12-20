@@ -3,6 +3,10 @@
 > 本文回答三个问题：当前架构到底处在什么水平？上生产要补什么？怎么部署？
 > 所有结论基于对 `app/` 全部实现的逐行复核，不是泛泛而谈。
 
+> **状态更新（2026-12-20，W3 已合并）**：P0/P1/P2/P3 与 W0–W3 的工程改造均已合入 `main`；
+> 本文保留原始诊断与清单，并逐项标注完成状态。真正未落地的是**真集群联调 / 配置中心 / 监控告警**，
+> 不是代码骨架。验证基线：`240 passed / 5 skipped`，`verify_local.py` 7/7。
+
 ---
 
 ## 一、架构诊断：诚实的自我评价
@@ -17,89 +21,99 @@
 | 级联检索 | `retriever.py` + `reranker_local.py` | 双塔召回 + 交叉编码精排，rerank 分数独立重排，兼顾速度与精度 |
 | 分层配置覆盖 | `tenancy/registry.py` | 只存差异、来源追踪，解决几万租户配置爆炸 |
 | 空结果短路 | `rag_service.py` | 无证据不调 LLM，防幻觉的第一性设计 |
+| 对象存储 / 元数据分离 | `services/object_store.py`、`services/document_store_pg.py` | 原文走 MinIO、元数据走 PG，本地档仍可零依赖运行 |
+| 异步建库状态机 | `services/ingest_tasks.py` | `pending→parsing→chunking→embedding→done/failed`，幂等 chunk_id + 批量 embed |
+| LLM 熔断降级 | `generation/circuit_breaker.py`、`factory.py` | 连续失败跳闸后返回检索片段，答案标 `degraded=true`，避免 worker 池被拖垮 |
+| 双探针 | `observability/healthcheck.py`、`api/main.py` | `/health/live` 只判进程，`/health/ready` 探下游，失败 503 摘流量 |
 
-### 1.2 原型替身与生产替换项
+### 1.2 原型替身与生产替换项（均可通过配置切换）
 
-| 组件 | 当前实现 | 生产必须替换为 |
+| 组件 | prototype 档实现 | local-prod / enterprise 档实现 |
 |---|---|---|
-| Embedding | `DeterministicEmbedder`（md5 哈希，无语义） | Qwen3-Embedding 本地部署或 TEI 服务 |
-| Rerank | `DeterministicReranker`（2-gram 重叠） | Qwen3-Reranker / bge-reranker 交叉编码服务 |
-| LLM | `MockLLM`（抽取式，会选错证据） | DeepSeek / 自建 vLLM |
-| 向量库 | `InMemoryStore`（进程内存，重启丢失） | Milvus（partition_key 租户分区） |
-| 租户注册表 | 内存 dict（重启丢失） | PostgreSQL + Redis 缓存 |
-| 迁移脚本 | 只打印日志的骨架 | 真正的双写 + 影子流量 + 配置中心切流 |
+| Embedding | `DeterministicEmbedder`（md5 哈希，无语义） | `LocalEmbedder` Qwen3-Embedding-0.6B / `ApiEmbedder`（独立端点） |
+| Rerank | `DeterministicReranker`（2-gram 重叠） | `LocalReranker` Qwen3-Reranker（CrossEncoder）/ vLLM Rerank |
+| LLM | `MockLLM`（抽取式，会选错证据） | `OpenAILikeLLM`（DeepSeek 等）+ `CircuitBreakerLLM` 熔断包装 |
+| 向量库 | `InMemoryStore`（进程内存，重启丢失） | Chroma 持久化 / Milvus（`partition_key` 租户分区） |
+| 租户注册表 | 内存 dict（重启丢失） | PostgreSQL + Redis 共享会话/限流状态 |
+| 原文存储 | 本地文件路径 | MinIO / S3（`ObjectStore` 契约） |
+| 文档元数据 | JSON 文件 | PostgreSQL（`DocumentStore` 契约） |
+| 迁移脚本 | 只打印日志的骨架 | `scripts/migrate_qwen3.py` 五步真跑（建绿→双写→影子读→切流→回滚） |
 
-### 1.3 一个真实安全漏洞（优先修）
+### 1.3 已修复：租户身份伪造漏洞（P0 / PR #6）
 
-**现状**：`Question.tenant_id` 在 POST body 里，客户端可任意伪造，冒充其他租户查询。
-**修法**：租户身份从服务端签发的 JWT / API Key 中解析（`Depends(get_current_tenant)`），请求体里的 tenant_id 只作为管理端调试用，普通用户请求一律忽略。这是 to B 产品的红线。
+**原问题**：`Question.tenant_id` 在 POST body 里，客户端可任意伪造，冒充其他租户查询。
+**现状**：租户身份由服务端签发的 JWT 解析（`Depends(get_current_tenant)`），请求体里的 `tenant_id` 仅管理端调试用，普通用户请求一律忽略；无 token 401，跨租户访问被拒。demo token 签发接口仅 prototype 档开放，生产必须设置 `JWT_SECRET` 并关闭 `DEMO_TOKEN_ISSUER`。这是 to B 产品的红线，已由 `tests/test_security.py` / `tests/test_p0_hardening.py` 固化。
 
 ---
 
 ## 二、生产级改进清单（按优先级分层）
 
-### P0：不补不能上线
+> 状态标记：✅ 已合入 `main`；🟡 部分完成（代码有骨架，外部资源/服务未接）；⬜ 未落地（部署或平台阶段）。
+> P0/P1/P2/P3 分别对应 PR #6/#7/#8/#9，W0–W3 对应 PR #10/#11/#12。
 
-**① 身份与安全**
-- JWT/API Key 鉴权，租户身份从 token 解析（见 1.3）
-- per-tenant 限流（Redis 令牌桶）：防止单租户打爆 LLM 配额
-- 输入校验：问题长度上限、敏感词、prompt injection 检测
-- 密钥管理：LLM_API_KEY 走 Secret Manager，不进代码和 .env 明文
+### P0：不补不能上线（✅ 已完成，PR #6）
 
-**② 数据持久化**
-- 租户注册表落库：PostgreSQL 存 tenants / documents / ingest_tasks 三张表
-- 原文存储：MinIO/S3 存原始文件，向量库存向量，关系库存元数据——各司其职
-- 向量库切 Milvus：`create_collection` 带 `partition_key_field="tenant_id"` 做物理分区
-- 备份与恢复：向量库快照 + 关系库定期备份
+**① 身份与安全（✅）**
+- ✅ JWT 鉴权，租户身份从 token 解析（见 1.3），body 里的 tenant_id 被忽略
+- ✅ per-tenant 限流（Redis 共享配额）：防止单租户打爆 LLM 配额
+- ✅ 输入校验：问题长度上限、prompt injection 标记与拒绝
+- 🟡 密钥管理：`LLM_API_KEY` / `JWT_SECRET` 走环境变量，生产建议接 Secret Manager（代码不绑定具体 vault）
 
-**③ 可观测性**
-- 结构化日志（JSON）+ trace_id 贯穿全链路
-- OpenTelemetry 链路追踪：解析→检索→重排→生成每段耗时
-- 核心指标：QPS、P95 延迟、首字延迟、召回空结果率、引用校验失败率、租户配额使用率
-- 健康检查分 readiness（依赖是否可用）和 liveness（进程是否活着）
+**② 数据持久化（✅ 主体，PR #10）**
+- ✅ 租户配置落 PostgreSQL；文档元数据走 `DocumentStore`（PG 实现），原文走 `ObjectStore`（MinIO 实现）
+- ✅ 向量库可切 Milvus（COSINE + `partition_key_field="tenant_id"` 租户分区），Chroma 仍可用于 local-prod
+- ✅ 异步建库流水线：状态机 + 幂等 chunk_id + 批量 embed，避免重试产生重复向量
+- ⬜ 备份与恢复：向量库快照 + 关系库定期备份（部署运维阶段）
 
-### P1：上生产后影响质量
+**③ 可观测性（✅ 基础，🟡 平台化）**
+- ✅ 结构化日志（JSON）+ trace_id 贯穿全链路
+- ✅ 健康检查分 readiness（`/health/ready`，探下游）和 liveness（`/health/live`，只判进程）
+- ⬜ OpenTelemetry 链路追踪：解析→检索→重排→生成每段耗时（未接）
+- ⬜ 核心指标看板：QPS、P95 延迟、首字延迟、召回空结果率、引用校验失败率、租户配额使用率（未接）
 
-**④ 离线建库流水线**
-- 异步任务队列：Celery/RQ + Redis，上传文档返回 task_id，异步处理
-- 状态机：`pending → parsing → chunking → embedding → done/failed`，失败可断点重跑
-- 增量更新：文档 content_hash 比对，没变跳过；变了按 doc_id 删旧 chunk 再插新
-- 批Embedding：当前逐条 `embed([text])`，生产要 batch 32/64，吞吐差几十倍
-- 幂等 chunk_id：`hash(doc_id + chunk_index + content_hash)`，重试不产生重复向量
+### P1：上生产后影响质量（✅ 主体完成，PR #7 / #11）
 
-**⑤ 检索质量增强**
-- **混合检索**：向量 + BM25（中文用 jieba/IK 分词），RRF 融合排序。解决"型号、编号、专有名词"向量检索弱的问题——这是生产 RAG 的标配
-- 查询改写：口语化追问改写成独立检索句（多轮对话必需）
-- small-to-big：用小 chunk 检索保证精度，返回父 chunk 给 LLM 保证上下文完整
-- 元数据过滤下推：tenant_id、时间范围、文档类型在向量库层过滤
-- 结果缓存：Redis 缓存 query → top chunk ids，热点问题秒回
-- rerank 服务化：交叉编码器独立部署、批量打分，与在线服务解耦
+**④ 离线建库流水线（✅ PR #10）**
+- ✅ 异步建库：`POST /documents/upload/async` 返回 task_id，`GET /documents/tasks/{task_id}` 查状态；内存 TaskStore + 线程池（可替换为 Celery/RQ）
+- ✅ 状态机：`pending → parsing → chunking → embedding → done/failed`，失败写入 failed
+- ✅ 增量更新：文档 `content_hash` 比对，重复上传直接复用；变更按 doc_id 删旧 chunk 再插新
+- ✅ 批量 embed：W0+W1 改为 batch 32/64，不再逐条 `embed([text])`
+- ✅ 幂等 chunk_id：`hash(doc_id + chunk_index + content_hash)`，重试不产生重复向量
 
-**⑥ 生成质量增强**
-- 流式输出（SSE）：边生成边返回，降低首字延迟感知
-- 引用校验：检查答案里的 `[n]` 是否真对应 chunk 内容，防止 LLM 编造引用
-- 结构化输出：JSON schema 约束，答案、引用、置信度分离
-- prompt 版本管理：prompt 当代码版本化，支持 A/B 测试
-- 多轮对话：会话历史存储 + query rewrite
+**⑤ 检索质量增强（✅ PR #9 / #11）**
+- ✅ **混合检索**：向量 + BM25（中文 `jieba`，未装自动回退字符 bigram），RRF 融合排序；精确串整体保留
+- ✅ 查询改写：结合 `session_id` 会话历史把口语化追问补成独立检索句（只改检索 query）
+- ✅ small-to-big：检索用子块、prompt 喂父段全文，缓解命中片段脱离上下文
+- ✅ 元数据过滤下推：tenant_id / namespace 在向量库层过滤
+- ✅ 结果缓存：可切 Redis，key 含 tenant + namespace + 查询参数，切流自动失效
+- ⬜ rerank 服务化：当前进程内 CrossEncoder，未独立部署批量打分
 
-### P2：规模化与团队效率
+**⑥ 生成质量增强（✅ 主体）**
+- ✅ 流式输出（SSE）：`/ask/stream` 边生成边返回
+- ✅ 引用校验：检查答案里的 `[n]` 是否真对应 chunk 内容，防编造引用
+- ⬜ 结构化输出：JSON schema 约束（答案/引用/置信度分离）未做
+- ✅ prompt 版本管理：`PROMPT_VERSION=v1|v2`，支持 A/B 测试
+- ✅ 多轮对话：会话历史存储 + query rewrite（`SESSION_STORE_BACKEND` 可切 Redis）
+
+### P2：规模化与团队效率（🟡 代码就绪，平台未落地）
 
 **⑦ 弹性与高可用**
-- 在线服务无状态化，HPA 按 QPS 扩缩容
-- 模型推理服务（vLLM）独立扩缩，GPU/CPU 分离
-- Milvus 集群化，collection 分片
-- 熔断降级：LLM 超时熔断，降级到"只返回检索片段"或转人工
+- ✅ 在线服务无状态化：会话/限流计数可切 Redis，多副本共享；`/health/live` + `/health/ready` 供 K8s 探活摘流量
+- ✅ 熔断降级：LLM 连续失败跳闸后返回检索片段，答案标 `degraded=true`（W3）
+- ✅ 推理地址解耦：`EMBEDDING_BASE_URL` 可独立部署 embedding，留空回退 `LLM_BASE_URL`
+- ⬜ HPA 按 QPS 扩缩容、vLLM 独立扩缩（GPU/CPU 分离）、Milvus 集群化与分片（部署阶段）
 
 **⑧ 评测与反馈闭环**
-- 评测集：问题-标准答案-证据三元组（当前已有 `data/eval_questions.json` 10 条，需扩到 100+）
-- RAGAS 指标自动评测：faithfulness（答案是否忠于证据）、answer relevancy、context precision/recall
-- 回归门禁：改 prompt / 换模型必须跑评测，指标不降才准上线
-- 线上反馈：点赞/点踩 + 会话日志 → 自动挖掘 bad case → 补进评测集
-- 这与萝卜塔的"会话日志自动挖掘新知识点"是同一套思想
+- ✅ 评测集：`data/eval/golden.json` 50 条问题-标准答案-证据三元组
+- ✅ RAGAS 四指标：faithfulness / answer_relevancy / context_precision / context_recall，真模型 judge
+- ✅ 回归门禁：改 prompt / 换模型必须跑评测，指标不降才准上线；实测基线 0.98/0.94/0.72/0.86
+- ✅ 线上反馈：点赞/点踩接口 + 会话日志落 `data/eval/feedback.jsonl`
+- 🟡 自动挖掘 bad case 并补进评测集：有数据留存，未做自动闭环
 
 **⑨ CI/CD**
-- GitHub Actions：push → 单测 → 评测 → 构建镜像 → 部署
-- 配置中心（Nacos/Apollo）：ACTIVE_NAMESPACE 秒级切流不重启，支撑蓝绿迁移
+- ✅ GitHub Actions：push → 单测 → 全链路验证 → 评测门禁；分支保护已实测拦截退化
+- ✅ 蓝绿切流：`scripts/release_cli.py` 确定性分流 + 步长护栏 + 原子切流 + 秒级回滚
+- 🟡 配置中心（Nacos/Apollo）：当前靠环境变量/脚本切 `ACTIVE_NAMESPACE`，未接配置中心（部署阶段）
 
 ---
 
@@ -108,32 +122,34 @@
 ### 3.1 三级演进路径
 
 ```
-阶段 A 本地原型：单进程 uvicorn + 内存/Chroma + mock 档（当前状态）
+阶段 A 本地原型：单进程 uvicorn + 内存/Chroma + prototype 档（默认，零依赖可跑）
    ↓ 验证业务逻辑
-阶段 B 单机生产：docker-compose 起全套依赖，单节点部署
+阶段 B 单机生产：docker-compose 起全套依赖，local-prod / enterprise 档代码已就绪（W0–W3）
    ↓ 验证正确性与性能
-阶段 C 集群生产：K8s + Milvus 集群 + vLLM 推理服务 + 配置中心
+阶段 C 集群生产：K8s + Milvus 集群 + vLLM 推理服务 + 配置中心（⬜ 未落地部署，代码已留开关）
 ```
 
-### 3.2 阶段 B：docker-compose 单机部署
+### 3.2 阶段 B：docker-compose 单机部署（✅ 物料已落地）
+
+`deploy/docker-compose.yml` 已包含下列服务，并配置 `depends_on.condition: service_healthy` 与 Redis 密码：
 
 服务组成：
 | 服务 | 镜像 | 作用 |
 |---|---|---|
-| api | 自建 Dockerfile | FastAPI 在线服务，2~4 worker |
-| postgres | postgres:16 | 租户/文档/任务元数据 |
-| redis | redis:7 | 任务队列 + 缓存 + 限流 |
-| chroma/milvus | 对应官方镜像 | 向量库 |
-| minio | minio | 原始文件对象存储 |
-| embed/rerank | vLLM 或 TEI | 模型推理服务（可先合进 api） |
+| api | 自建 Dockerfile | FastAPI 在线服务，非 root + `/health/ready` 健康检查 |
+| postgres | postgres:16 | 租户 / 文档元数据（首次启动自动执行 `schema.sql`） |
+| redis | redis:7 | 共享会话 / per-tenant 限流 / 检索缓存（W3，`requirepass`） |
+| chroma | chromadb/chroma | 默认向量库；enterprise 档可切 Milvus |
+| minio | minio | 原始文件对象存储（W0+W1） |
+| embed/rerank | 进程内加载 | 可经 `EMBEDDING_BASE_URL` 指向独立服务（未部署） |
 
 关键配置：
-- 环境变量分 `.env.prod`，密钥用 secrets 挂载
+- 环境变量从 `.env.prod` 注入，默认值仅供本地；生产必须覆盖 `JWT_SECRET` / `REDIS_PASSWORD` / `PG_PASSWORD`
 - 日志 stdout 输出，交给 logrotate / 采集器
-- 健康检查探活 `/health/ready` 和 `/health/live`
-- 数据卷持久化：postgres data、milvus data、minio data
+- API 健康检查探 `/health/ready`；`/health/live` 供进程级探活
+- 数据卷持久化：postgres data、redis data、chroma data、minio data、release data
 
-### 3.3 阶段 C：K8s 集群部署
+### 3.3 阶段 C：K8s 集群部署（⬜ 未落地）
 
 - **无状态 API**：Deployment + HPA（按 CPU/QPS 扩容），ConfigMap 存配置、Secret 存密钥
 - **模型服务**：vLLM 独立 Deployment，embedding/rerank/LLM 三个服务分开扩缩
@@ -142,10 +158,14 @@
 - **灰度发布**：namespace 版本化 + 配置中心切流，天然支持蓝绿；配合 K8s 的滚动更新做双层灰度
 - **Ingress**：按租户域名/路径路由，TLS 终止
 
-### 3.4 迁移上线流程（把蓝绿迁移真正落地）
+> 当前异步任务用内存 TaskStore + 线程池，K8s 阶段需替换为独立队列 worker；在线服务本身已无状态化。
+
+### 3.4 迁移上线流程（✅ 五步已由 `scripts/migrate_qwen3.py` 真跑）
 
 1. 用新 embedding 建绿 collection（新 namespace），离线全量重建
 2. 双写：增量文档同时写蓝绿两套
 3. 影子读：线上 query 双查，只返回蓝结果，记录绿结果做质量对比
-4. RAGAS 评测达标 → 配置中心原子切流到绿
+4. RAGAS 评测达标 → 原子切流到绿（当前靠环境变量 / `release_cli.py`，配置中心未接）
 5. 观察期保留蓝索引 1~2 周，异常秒级回滚
+
+真模型质量对比：哈希 0.50 → Qwen3 0.75（+0.25，4 题小样本教学演示，非严格 benchmark）。
