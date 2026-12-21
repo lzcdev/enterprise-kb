@@ -43,7 +43,7 @@ from app.tenancy.registry import (
 async def lifespan(application: FastAPI):
     """启动自检：把 validate_runtime 从"只有 verify_local 调"提升为服务启动门禁。
 
-    prototype 档允许带问题启动（教学/测试零依赖，缺重依赖只是警告）；
+    prototype 档允许带问题启动（原型/测试零依赖，缺重依赖只是警告）；
     生产档一旦配置不一致或命中安全红线（默认密钥/demo 签发/关闭鉴权）直接 fail-fast，
     避免"带着可被伪造身份的服务上线"。
     """
@@ -148,7 +148,7 @@ async def strip_api_prefix(request: Request, call_next):
 
 
 def bootstrap_demo_index() -> int:
-    """教学 demo：启动时把测试手册灌进服务自己的库实例。
+    """演示 demo：启动时把测试手册灌进服务自己的库实例。
 
     生产环境不要这么做——正式索引由离线建库流水线写入持久化向量库（Chroma/Milvus），
     API 只负责读。这里是为了让 memory 档（进程内、不共享）的 /ask 开箱可用。
@@ -193,7 +193,7 @@ def get_current_tenant(authorization: Optional[str] = Header(None)) -> TokenPayl
     客户端改请求体里的 tenant_id 完全无效。
     """
     if not AUTH_ENABLED:
-        # 仅教学 demo：关闭鉴权时默认落入 default 租户，并在日志里标记（避免误用不知情）
+        # 仅演示 demo：关闭鉴权时默认落入 default 租户，并在日志里标记（避免误用不知情）
         return TokenPayload(tenant_id="default", exp=0, role="admin")
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="缺少 Bearer token",
@@ -234,14 +234,14 @@ class TokenRequest(BaseModel):
 
 @app.post("/auth/token")
 def create_demo_token(req: TokenRequest):
-    """教学用的 token 签发接口——仅 DEMO_TOKEN_ISSUER=true 时开放。
+    """演示用 token 签发接口——仅 DEMO_TOKEN_ISSUER=true 时开放。
 
     生产必须关掉这个接口，换成真正的登录逻辑：校验凭证后从账号归属关系里
     取 tenant_id 签发，绝不能让调用方自己指定任意 tenant_id，否则等于没鉴权。
     """
     if not DEMO_TOKEN_ISSUER:
         raise HTTPException(status_code=404, detail="未启用 demo 签发接口")
-    # demo 档仍允许按需签发 admin（教学/测试需要），但每次签发必留审计日志：
+    # demo 档仍允许按需签发 admin（原型/测试需要），但每次签发必留审计日志：
     # 一旦有人在生产误开此接口，签发行为可从日志追溯。
     token = issue_token(req.tenant_id, role=req.role)
     log_event("demo_token_issued", tenant_id=req.tenant_id, role=req.role)

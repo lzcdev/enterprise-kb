@@ -35,7 +35,7 @@ from app.tenancy.registry import TenantRegistry
 from app.services.object_store import ObjectStore, LocalObjectStore, safe_object_key
 
 SUPPORTED_SUFFIXES = {".pdf", ".docx", ".md", ".txt"}
-MAX_FILE_BYTES = 20 * 1024 * 1024  # 20MB：教学项目的合理上限，生产应走对象存储+分片
+MAX_FILE_BYTES = 20 * 1024 * 1024  # 20MB：原型项目的合理上限，生产应走对象存储+分片
 
 
 @dataclass

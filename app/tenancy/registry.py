@@ -132,7 +132,7 @@ class ResolvedConfig:
 class TenantRegistry:
     """租户注册表：身份识别 + 配置覆盖的唯一入口。
 
-    教学版用内存字典；生产版把 _tenants 换成数据库查询即可，
+    原型版用内存字典；生产版把 _tenants 换成数据库查询即可，
     对外接口不变 —— 这就是"契约稳定、实现可换"的价值。
     """
 
@@ -247,7 +247,7 @@ class TenantRegistry:
 
 
 def default_registry() -> TenantRegistry:
-    """教学 demo 的预置租户。生产环境应从数据库加载。
+    """演示 demo 的预置租户。生产环境应从数据库加载。
 
     特意造三个角色，覆盖三种典型场景：
     - default: 兜底租户，无覆盖，全用全局默认。

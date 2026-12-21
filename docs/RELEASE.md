@@ -20,7 +20,7 @@ push 到 main 或对 main 的 PR 自动触发，四个卡点：
 | 步骤 | 命令 | 拦什么 |
 |---|---|---|
 | 语法编译 | `python -m compileall -q app scripts` | 明显语法错误 |
-| 单元测试 | `python -m pytest -q` | 75 项控制流/鉴权/租户/发布测试 |
+| 单元测试 | `python -m pytest -q` | 240 passed / 5 skipped（控制流/鉴权/租户/发布/高可用） |
 | 全链路验证 | `python scripts/verify_local.py` | 配置一致性、链路断裂、API 不可用 |
 | 评测门禁 | `python scripts/run_eval.py` | 检索/生成质量相对基线退化 |
 

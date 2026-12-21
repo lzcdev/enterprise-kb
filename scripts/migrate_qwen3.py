@@ -286,7 +286,7 @@ def main() -> int:
                     "embedding_metrics": q,
                     "embedding_delta_top1": round(q["green_top1_acc"] - q["blue_top1_acc"], 3),
                     "rerank_metrics": r,
-                    "note": "影子读 top1 命中率 + 精排纠正误召回。小样本教学演示，非严格 benchmark。",
+                    "note": "影子读 top1 命中率 + 精排纠正误召回。小样本演示，非严格 benchmark。",
                 }
                 report_path = ROOT / "data" / "eval" / "model_migration_report.json"
                 report_path.write_text(

@@ -105,7 +105,7 @@ cd frontend && npm install && npm run dev
 ## 六、安全边界（诚实说明）
 
 - 前端路由守卫只防"手滑访问"，**真正的安全在后端 JWT**：租户身份来自 token，`/documents`、`/feedback` 全部按 token 里的 tenant_id 过滤，前端改 body 无效。
-- 登录页选租户即登录是**教学 demo**（`/auth/token`）暴露的便利，生产必须关掉 demo 签发接口（`DEMO_TOKEN_ISSUER=false`），换真实 SSO；代码里已留开关。
+- 登录页选租户即登录是**演示 demo**（`/auth/token`）暴露的便利，生产必须关掉 demo 签发接口（`DEMO_TOKEN_ISSUER=false`），换真实 SSO；代码里已留开关。
 - token 存 localStorage 是原型档实现，生产应换 HttpOnly Cookie 防 XSS。
 
 ## 七、端到端实测（真实命令输出）

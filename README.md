@@ -5,7 +5,7 @@
 
 ## 文档索引
 
-- **[docs/PRODUCTION.md](docs/PRODUCTION.md)** — 架构体检、生产级改进清单（P0/P1/P2）、docker-compose 与 K8s 部署方案、蓝绿迁移落地流程
+- **[docs/PRODUCTION.md](docs/PRODUCTION.md)** — 架构体检、P0/P1/P2/P3 生产化清单（含完成状态）、docker-compose 与 K8s 部署方案、蓝绿迁移落地流程
 - **[docs/ROLLOUT.md](docs/ROLLOUT.md)** — 生产级改造执行手册：五波次串行步骤、每步验收命令、资源需求总表
 - **[docs/DEPLOY_GUIDE.md](docs/DEPLOY_GUIDE.md)** — 部署入门：五种部署方式对比、访问链路、PaaS 与云主机+Docker 上线路线
 - **[docs/EVAL.md](docs/EVAL.md)** — 评测集与回归门禁：指标设计、真模型评测与防退化机制
@@ -20,7 +20,7 @@
 业务代码（FastAPI）  →  抽象契约层（Protocol）  →  可替换实现层（按配置切换）
 ```
 
-- **抽象隔离**：`app/interfaces.py` 定义 5 个 Protocol（Parser / Embedder / VectorStore / Reranker / LLM），业务代码只依赖接口，不依赖具体实现。
+- **抽象隔离**：`app/interfaces.py` 定义核心 5 个 Protocol（Parser / Embedder / VectorStore / Reranker / LLM），SessionStore / RateLimiter / ObjectStore / DocumentStore / RetrievalCache 等扩展契约就近定义在对应模块，业务代码只依赖接口，不依赖具体实现。
 - **配置驱动**：`app/factory.py` 是唯一读配置、实例化实现的地方；换档位只改环境变量，业务代码零改动。
 - **版本化迁移**：namespace 编码模型版本；换 embedding 走蓝绿迁移（建新索引→双写→影子验证→原子切流→保留回滚窗口）。
 
@@ -79,7 +79,7 @@
 > 内存档会话带 TTL（`SESSION_TTL_SECONDS`）与容量上限，防止被遗弃的 session_id 泄漏内存。
 > Redis 包延迟导入：prototype/CI 档零依赖；选 redis 后端才需 `pip install redis`。
 
-## 完成进度
+## 完成进度（截至 2026-12-20，W3 已合并）
 
 - [x] 任务 1 项目骨架：配置（pydantic-settings）、数据契约（pydantic）、抽象接口（Protocol）、组件工厂
 - [x] 任务 2 文档解析与切分：PyMuPDF/Docling 双解析器、递归字符切分 + 标题上下文、多格式测试数据
@@ -87,20 +87,17 @@
 - [x] 任务 4 检索与重排：双塔召回 + 交叉编码重排级联、相似度阈值防幻觉、租户过滤
 - [x] 任务 5 LLM 生成与 FastAPI：三段式 prompt、`[n]` 引用溯源、RAGService 编排、`/health` + `/ask` 接口
 - [x] 任务 6 多租户体系：四层配置覆盖链、身份闸门、越权状态码映射、租户管理接口
-- [x] 波次 0 安全与可观测加固：JWT 鉴权、输入校验、trace_id 全链路日志
-- [x] 波次 1（部分）数据持久化：租户注册表可切 PostgreSQL、向量可切 Chroma 持久化，
-      跨进程重启验证通过；MinIO 原文存储待接入。见 [docs/ROLLOUT.md](docs/ROLLOUT.md)
-- [x] 波次 2 真语义模型：Qwen3-Embedding-0.6B 已接入并实测；模型-索引联动
-      （切 namespace 自动切 embedder）有 15 项测试固化；蓝绿迁移真实质量对比
-      **哈希 0.50 → Qwen3 0.75（+0.25）**。见 [docs/ROLLOUT.md](docs/ROLLOUT.md)
-- [x] CI/CD 与灰度蓝绿：GitHub Actions 四道卡点 + 分支保护门禁（已实测拦截）、
-      状态机切流与秒级回滚。见 [docs/RELEASE.md](docs/RELEASE.md)
-- [x] 波次 3 真 LLM 评测：SSE 流式问答、手写 RAGAS 四指标 + LLM-judge，
-      50 题真模型评测实测 0.98/0.94/0.72/0.86。见 [docs/EVAL.md](docs/EVAL.md)
-- [x] Vue3 管理后台：登录/知识库文档管理/流式问答工作台/租户配置/效果看板，
-      后端补齐上传/删除/反馈/评测接口，单端口托管。见 [docs/FRONTEND.md](docs/FRONTEND.md)
-- [x] Agent 层：RAG 降级为工具、Function Calling 双实现（原生 + 零 key 规则）、
-      ReAct 循环 + 轮次护栏、会话记忆（租户隔离）、轨迹可视化工作台。见 [docs/AGENT.md](docs/AGENT.md)
+- [x] P0 安全加固（PR #6）：JWT 鉴权、异常脱敏、启动自检、per-tenant 限流
+- [x] P1 链路一致性（PR #7）：灰度分流、解析器工厂、向量删除
+- [x] P2 韧性加固（PR #8）：超时护栏、状态外置
+- [x] P3 混合检索（PR #9）：RRF 工厂切换、namespace 隔离 BM25
+- [x] W0+W1 数据地基（PR #10）：Milvus / MinIO / PG 元数据 / 异步建库流水线（幂等 chunk_id、批量 embed）
+- [x] W2 检索与生成质量（PR #11）：hybrid 默认化、中文分词、query rewrite、small-to-big、结果缓存、prompt 版本化
+- [x] W3 多副本与高可用（PR #12）：Redis 共享会话/限流、`/health/live` + `/health/ready` 双探针、LLM 熔断降级、embedding 端点解耦
+- [x] CI/CD 与灰度蓝绿：GitHub Actions 四道卡点 + 分支保护门禁（已实测拦截）、状态机切流与秒级回滚。见 [docs/RELEASE.md](docs/RELEASE.md)
+- [x] 真语义模型蓝绿迁移：哈希 0.50 → Qwen3 0.75（+0.25），15 项测试固化模型-索引联动。见 [docs/ROLLOUT.md](docs/ROLLOUT.md)
+- [x] Vue3 管理后台 + Agent 工作台（PR #4/#5）：登录/文档管理/流式问答/租户配置/效果看板，Function Calling 双实现 + ReAct + 会话记忆
+- [x] RAGAS 评测门禁：50 题真模型评测 0.98/0.94/0.72/0.86，回归门禁不退化。见 [docs/EVAL.md](docs/EVAL.md)
 
 ## 快速开始
 
@@ -108,7 +105,7 @@
 # ★ 一键本地验证：7 层全链路（配置/解析/检索/生成/API/评测门禁/测试）
 .venv/bin/python scripts/verify_local.py
 
-# 全量单元测试（127 项，122 passed / 5 skipped）
+# 全量单元测试（240 passed / 5 skipped）
 .venv/bin/python -m pytest -q
 
 # 前端控制台：后端 + Vite 双终端启动（详见 docs/FRONTEND.md）
@@ -134,6 +131,13 @@ pip install -q psycopg2-binary chromadb          # 轻量依赖，无需 key/GPU
 # PG 集成测试（需本机 PG，默认跳过以免影响 CI）
 KB_PG_TEST=1 .venv/bin/python -m pytest -q tests/test_tenancy_pg.py
 # 切到 PG 后端：TENANT_STORE_BACKEND=pg PG_DSN=postgresql://... .venv/bin/python ...
+
+# W3 高可用：多副本共享状态 + 熔断 + 双探针（需本机起 Redis）
+# 说明：local-prod/enterprise 档启动自检要求 redis 后端；prototype 档仍可零依赖运行
+SESSION_STORE_BACKEND=redis RATE_LIMIT_BACKEND=redis LLM_CIRCUIT_ENABLED=true \
+  .venv/bin/python -m uvicorn app.api.main:app
+curl http://127.0.0.1:8000/health/live   # 进程存活
+curl http://127.0.0.1:8000/health/ready  # 下游依赖就绪，失败返回 503 摘流量
 
 # 波次2 真模型蓝绿迁移：Deterministic(蓝) → Qwen3(绿) 完整五步
 .venv/bin/python scripts/migrate_qwen3.py              # 控制流（零依赖，CI 可跑）
@@ -172,7 +176,7 @@ HF_ENDPOINT=https://hf-mirror.com .venv/bin/python scripts/migrate_qwen3.py --qu
 | `show_release.py` | 蓝绿五步：影子读 / 灰度分流 / 切流 / 回滚 |
 | `release_cli.py` | 发布控制命令行（workflow 与手动共用） |
 | `verify_local.py` / `run_eval.py` | 一键验证 / 评测门禁（CI 卡点） |
-| `migrate_embedding.py` | Embedding 蓝绿迁移骨架（历史教学版） |
+| `migrate_embedding.py` | Embedding 蓝绿迁移骨架（历史原型版） |
 
 ## 目录结构
 
@@ -197,12 +201,12 @@ docs/                 架构设计 + 生产改造 + 部署 + 评测 + 发布 + �
 .github/workflows/    CI 质量门 + CD 部署与灰度发布
 deploy/               docker-compose + schema.sql
 data/eval/            评测集 golden.json + 基线 baseline.json + 报告
-tests/                18 个测试文件，127 项测试
+tests/                33 个测试文件，240 passed / 5 skipped
 ```
 
-## 架构亮点
+## 架构特性
 
-1. **可拔插**：5 层 Protocol + 配置工厂，换模型/存储只改配置，业务代码零分支。
+1. **可拔插**：核心 Protocol + 配置工厂（状态/存储/缓存契约就近定义），换模型/存储只改配置，业务代码零分支。
 2. **级联检索**：双塔粗召回 + 交叉编码精排，兼顾速度与精度；rerank 分数独立重新排序。
 3. **防幻觉**：相似度阈值 + 空结果短路 + prompt 约束 + `[n]` 引用溯源四重保障。
 4. **多租户**：四层配置覆盖链（只存差异）+ 身份闸门 + 数据隔离，支持几万租户。

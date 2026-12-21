@@ -101,7 +101,7 @@ Chroma 的持久化**底层是 SQLite**，所以 DBeaver 用 SQLite 连接即可
 也可以不写 SQL：展开 SQLite 连接 → `tables`，双击 `collections` /
 `embedding_metadata` / `embedding_fulltext_search_content`，直接看原始数据。
 
-### ⚠️ 先看懂一个边界（很重要）
+### ⚠️ 一个边界说明
 Chroma 1.5.x 把数据拆成两处存放：
 - **SQLite**（`chroma.sqlite3`）：collection 定义、chunk ID、**文本全文**、metadata 键值对
 - **二进制文件**（`data_level0.bin` 等）：**向量本体**（float32），SQLite 里没有
@@ -146,7 +146,7 @@ DBeaver 看不了向量数值和相似度关系。项目里有两个专门工具
 
 ### 2. chunk → 向量全过程拆解
 同一份 HTML 里还展示了文本怎么一步步变成向量（n-gram → 哈希桶 → 归一化），
-这是 GUI 客户端做不到的教学可视化。
+这是 GUI 客户端做不到的可视化。
 
 ### 3. 用 Python API 直接查向量
 ```python

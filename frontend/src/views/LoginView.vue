@@ -77,7 +77,7 @@
             进入控制台 <el-icon><ArrowRight /></el-icon>
           </el-button>
         </el-form>
-        <div class="form-footer">教学演示项目 · 企业级多租户 RAG 实践</div>
+        <div class="form-footer">演示项目 · 企业级多租户 RAG 实践</div>
       </div>
     </div>
   </div>

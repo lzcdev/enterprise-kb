@@ -134,7 +134,7 @@ def faithfulness(question: str, answer: str, contexts: list[str], judge: Judge) 
     """忠实度：答案能否被证据支持。
 
     实现按 RAGAS 的定义：把答案切成句子，逐句问 judge"证据是否支持这句话"，
-    最后取支持比例。这里简化为整段判断（教学演示），但接口留了句子级扩展点。
+    最后取支持比例。这里简化为整段判断（演示），但接口留了句子级扩展点。
     """
     if not answer or not contexts:
         return 0.0

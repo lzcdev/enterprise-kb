@@ -110,6 +110,6 @@ def test_rate_limit_is_per_tenant_on_http():
 
 
 def test_jwt_default_secret_warns_but_works():
-    """prototype 档默认密钥仍可用（教学），但 issue_token 不再静默。"""
+    """prototype 档默认密钥仍可用（原型档），但 issue_token 不再静默。"""
     token = issue_token("default")
     assert token
