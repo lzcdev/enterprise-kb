@@ -5,7 +5,7 @@
 
 ## 一、为什么传统测试不够
 
-pytest 那 62 项测试测的是**工程正确性**：JWT 防篡改、租户隔离、引用解析……都是确定性断言（`assert x == y`）。
+pytest 那 240 多项测试（当前 240 passed / 5 skipped）测的是**工程正确性**：JWT 防篡改、租户隔离、引用解析……都是确定性断言（`assert x == y`）。
 
 但 RAG 的效果是**概率性、连续的**：同一问题换个 prompt，答案可能更流畅也可能开始编造。你没法写 `assert 答案 == "标准答案"`。所以必须建第二条轨道——**效果评测**。
 
@@ -15,7 +15,7 @@ pytest 那 62 项测试测的是**工程正确性**：JWT 防篡改、租户隔�
 
 ### 评测集 `data/eval/golden.json`
 
-12 条标注用例，覆盖 6 类场景（单文档定位 / FAQ / 表格 / DOCX / 无结构文本 / 无据拒答）。每条含：
+50 条标注用例（真 judge 评测与确定性评测共用同一份 `golden.json`），覆盖 6 类场景（单文档定位 / FAQ / 表格 / DOCX / 无结构文本 / 无据拒答）。每条含：
 - `question`：用户问题
 - `relevant_source`：应命中的源文件（测检索）
 - `key_facts`：答案必须出现的关键事实（测生成忠实度）
@@ -35,13 +35,15 @@ pytest 那 62 项测试测的是**工程正确性**：JWT 防篡改、租户隔�
 
 ### 诚实边界
 
-这些是 RAGAS 指标的**确定性近似**，不是语义 judge。当前原型档实测：
+这些是 RAGAS 指标的**确定性近似**，不是语义 judge。当前 prototype 档实测（50 条评测集）：
 
 ```
-recall@3 = 0.90   faithfulness = 0.15   abstention = 1.00
+recall@3 = 0.96   faithfulness = 0.03   abstention = 1.00
 ```
 
-**检索还行、生成质量很低**——因为哈希 embedding 无语义、MockLLM 是抽取式。这恰好证明评测有效：它如实暴露了"链路通但质量差"。切到 Qwen3 真模型后 faithfulness 应显著上升，这就是评测的价值。
+**检索还行、生成质量很低**——因为哈希 embedding 无语义、MockLLM 是抽取式。这恰好证明评测有效：它如实暴露了"链路通但质量差"。
+
+注意口径变化：早期评测集只有 12 条时这里实测是 `recall@3 = 0.90 / faithfulness = 0.15`，扩到 50 条后 `key_facts` 匹配更严格，faithfulness 降到 0.03。**这是评测集扩大导致的口径变化，不是质量退化**——门禁比对的是同一评测集下的自有 baseline，重跑通过（无 exit 1）。语义质量请看下一节真 judge 的 RAGAS 四指标（0.98/0.94/0.72/0.86）；切到 Qwen3 真 embedding 后 context_precision 应进一步改善，这才是用评测证明模型升级价值的正确轨道。
 
 ## 三、回归门禁（`app/eval/gate.py`）
 
@@ -75,16 +77,16 @@ recall@3 = 0.90   faithfulness = 0.15   abstention = 1.00
 
 产出的报告在 `data/eval/last_report.json`（每次跑都留档，可追溯质量趋势）。
 
-## 五、接 CI/CD（下一步，本轮未做）
+## 五、接 CI/CD（✅ 已接入）
 
-评测脚本已是 CI-friendly 设计（退出码 + JSON 输出），接 GitHub Actions 只需一个 workflow：
+评测脚本是 CI-friendly 设计（退出码 + JSON 输出），已作为一道卡点写进 `.github/workflows/ci.yml`：
 
 ```yaml
-- name: 评测门禁
-  run: .venv/bin/python scripts/run_eval.py
+- name: 评测回归门禁
+  run: python scripts/run_eval.py
 ```
 
-门禁非 0 退出码自动让流水线失败。配合灰度/蓝绿发布，就是完整的"测→部署→盯指标→回滚"闭环。这部分留待下一步。
+门禁非 0 退出码自动让流水线失败。CI 质量门共四道卡点（编译 / 单测 / 全链路验证 / 评测门禁），已随 main 分支保护规则成为 PR 合并前的强制检查，配合灰度/蓝绿发布构成完整的"测→部署→盯指标→回滚"闭环。两条评测轨道都已接门禁：确定性评测 `run_eval.py` + 真 judge 评测 `run_ragas_eval.py`。部署侧细节见 [docs/RELEASE.md](RELEASE.md)。
 
 ## 五之二、真 LLM 评测：RAGAS 四指标 + LLM-judge
 
