@@ -1,7 +1,7 @@
 /** 登录状态：token 与租户身份存 localStorage，刷新页面不掉登录。
  *
  * 安全说明：localStorage 里的 token 可被 XSS 读取，生产应改 HttpOnly Cookie；
- * 这里用 localStorage 是为了教学直观，并在 README 里标明这个边界。
+ * 这里用 localStorage 是为了便于理解，并在 README 里标明这个边界。
  */
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
@@ -21,7 +21,7 @@ export const useAuthStore = defineStore('auth', () => {
   const isLoggedIn = computed(() => !!token.value)
   const isAdmin = computed(() => role.value === 'admin')
 
-  /** 教学 demo 用：调 /auth/token 换 token。生产应换成真实登录接口。 */
+  /** 演示 demo 用：调 /auth/token 换 token。生产应换成真实登录接口。 */
   async function login(targetTenant: string, targetRole: 'user' | 'admin' = 'user') {
     const { data } = await http.post<LoginResult>('/auth/token', {
       tenant_id: targetTenant,

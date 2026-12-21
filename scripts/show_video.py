@@ -30,7 +30,7 @@ from app.ingestion.video_segmenter import FixedWindowSegmenter, SceneAwareSegmen
 
 
 def fmt_ms(ms: int) -> str:
-    """毫秒转 mm:ss，方便看懂时间戳。"""
+    """毫秒转 mm:ss 时间戳格式。"""
     total = ms // 1000
     return f"{total // 60:02d}:{total % 60:02d}"
 

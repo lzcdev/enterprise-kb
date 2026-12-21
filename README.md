@@ -176,7 +176,7 @@ HF_ENDPOINT=https://hf-mirror.com .venv/bin/python scripts/migrate_qwen3.py --qu
 | `show_release.py` | 蓝绿五步：影子读 / 灰度分流 / 切流 / 回滚 |
 | `release_cli.py` | 发布控制命令行（workflow 与手动共用） |
 | `verify_local.py` / `run_eval.py` | 一键验证 / 评测门禁（CI 卡点） |
-| `migrate_embedding.py` | Embedding 蓝绿迁移骨架（历史教学版） |
+| `migrate_embedding.py` | Embedding 蓝绿迁移骨架（历史原型版） |
 
 ## 目录结构
 
@@ -204,7 +204,7 @@ data/eval/            评测集 golden.json + 基线 baseline.json + 报告
 tests/                33 个测试文件，240 passed / 5 skipped
 ```
 
-## 架构亮点
+## 架构特性
 
 1. **可拔插**：核心 Protocol + 配置工厂（状态/存储/缓存契约就近定义），换模型/存储只改配置，业务代码零分支。
 2. **级联检索**：双塔粗召回 + 交叉编码精排，兼顾速度与精度；rerank 分数独立重新排序。

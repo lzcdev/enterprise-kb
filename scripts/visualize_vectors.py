@@ -10,7 +10,7 @@
 为什么要单独写这个脚本，而不是直接用向量库的 GUI？
 1. 当前 VECTORSTORE_BACKEND=memory，数据只在进程内存里，没有任何现成 GUI 能看；
 2. 即使是 Chroma/Milvus，GUI 也只能看"存进去的向量"，看不到"chunk 是怎么一步步变成向量"的；
-3. 教学目的：把黑盒拆成 文本 -> n-gram -> 哈希桶 -> 归一化向量 -> metadata -> 相似度 的每一步。
+3. 展示向量化中间步骤：文本 -> n-gram -> 哈希桶 -> 归一化向量 -> metadata -> 相似度。
 """
 import argparse
 import json
@@ -32,7 +32,7 @@ from app.interfaces import VectorRecord
 
 
 # ---------------------------------------------------------------------------
-# 1. 建库：和 show_embedding.py 完全相同的链路（故意重复，脚本自包含便于教学）
+# 1. 建库：和 show_embedding.py 完全相同的链路（故意重复，脚本自包含便于演示）
 # ---------------------------------------------------------------------------
 def build_index(embedder, store, namespace: str, doc_path: str, tenant_id: str) -> list[VectorRecord]:
     parser = PyMuPDFParser()
@@ -113,7 +113,7 @@ def pca_2d(vectors: list[list[float]], extra: list[float] | None = None,
 
 
 # ---------------------------------------------------------------------------
-# 3. 还原 chunk -> 向量 的中间步骤（仅 deterministic 档有意义，用来教学演示）
+# 3. 还原 chunk -> 向量 的中间步骤（仅 deterministic 档有意义，用来演示）
 # ---------------------------------------------------------------------------
 def ngram_breakdown(text: str, dimension: int, ngram: int = 2,
                     top_k: int = 8) -> dict:

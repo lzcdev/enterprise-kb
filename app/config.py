@@ -107,7 +107,7 @@ class Settings(BaseSettings):
     # ===== 鉴权与安全 =====
     # 默认开启鉴权（secure by default）：不配置也是安全的。
     AUTH_ENABLED: bool = True
-    # None = 跟随 TIER：prototype 档默认开启（教学/测试可用），
+    # None = 跟随 TIER：prototype 档默认开启（原型/测试可用），
     # local-prod / enterprise 档默认关闭。显式设置 True/False 时以显式值为准。
     # 这样测试无需 conftest 注入环境变量，生产档又不会默认敞开签发接口。
     DEMO_TOKEN_ISSUER: bool | None = None
@@ -292,7 +292,7 @@ def validate_runtime(cfg: Settings | None = None) -> list[str]:
     if cfg.LLM_BACKEND == "api" and not cfg.LLM_API_KEY:
         problems.append("LLM_BACKEND=api 但未配置 LLM_API_KEY（生成会失败）")
 
-    # ④ 生产档安全红线：prototype 档仅教学/测试，允许默认密钥与 demo 签发接口；
+    # ④ 生产档安全红线：prototype 档仅用于本地验证，允许默认密钥与 demo 签发接口；
     #    local-prod / enterprise 档必须收紧，否则 JWT 身份可被任意伪造（越权）。
     #    与 TIER 绑定而非一刀切，是为了不破坏 prototype 档的开箱可用与现有测试。
     if cfg.TIER != "prototype":
@@ -309,7 +309,7 @@ def validate_runtime(cfg: Settings | None = None) -> list[str]:
 def demo_token_issuer_enabled(cfg: Settings | None = None) -> bool:
     """demo 签发接口是否开启：显式配置优先，否则按档位决定。
 
-    prototype 档默认开启（教学/测试可签 token），生产档默认关闭。
+    prototype 档默认开启（原型/测试可签 token），生产档默认关闭。
     抽成函数是为了让 main.py 与 validate_runtime 共用同一套判定，不出现两处逻辑漂移。
     """
     cfg = cfg or settings

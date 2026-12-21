@@ -95,7 +95,7 @@ class BM25Index:
     """纯 Python BM25 索引。build 一次，多次 query。
 
     生产直接用 Elasticsearch / Meilisearch，它们内置 BM25 且支持分布式。
-    这里手写是为了讲清原理 + 原型档零依赖验证混合检索的控制流。
+    此处纯 Python 实现用于原型档零依赖验证混合检索的控制流。
     """
 
     def __init__(self, k1: float = 1.5, b: float = 0.75):
@@ -191,7 +191,7 @@ class HybridRetriever:
 
     为什么用 count 做失效信号：文档上传/删除都会改 namespace 的文档数，
     比每次请求全量重建便宜得多。局限是"同数量替换内容"不会触发重建——
-    教学规模可接受，生产由 ES 维护索引则无此问题。
+    本地规模可接受，生产由 ES 维护索引则无此问题。
     """
 
     def __init__(self, retriever, *, bm25_k1: float = 1.5, bm25_b: float = 0.75,
