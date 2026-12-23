@@ -15,7 +15,7 @@ docling==2.37.0          # 主力：结构感知解析，DocLayNet 版面 + Tabl
                          # 注：企业档改用 Docling Serve 集群，同一 DoclingDocument 模型免重写
 
 # ===== 向量库 =====
-chromadb==0.5.23         # 原型/本地档；企业档换 Milvus（同一 VectorStore 接口）
+chromadb==0.6.3          # 原型/本地档；企业档换 Milvus（同一 VectorStore 接口）
 
 # ===== Embedding & Rerank =====
 # Qwen3-Embedding-0.6B：MTEB 多语言 64.33 超过 text-embedding-3-large(58.93)，CPU 可跑
