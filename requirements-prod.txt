@@ -1,0 +1,14 @@
+# 生产后端依赖：在基础依赖之上补齐可选后端所需包。
+# 对应 app/config.py 的 BACKEND_DEPENDENCIES 中未进入 requirements.txt 的四项：
+#   VECTORSTORE_BACKEND=milvus   -> pymilvus
+#   OBJECT_STORE_BACKEND=minio   -> minio
+#   DOCUMENT_STORE_BACKEND=pg    -> psycopg2-binary
+#   BM25_TOKENIZER=jieba         -> jieba
+# 镜像构建默认安装本清单，运行时切换后端档位只需改配置，无需重建镜像；
+# CI 仍使用 requirements-ci.txt，保持轻量依赖与快速构建。
+-r requirements.txt
+
+pymilvus==2.5.10
+minio==7.2.12
+psycopg2-binary==2.9.10
+jieba==0.42.1
