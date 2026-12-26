@@ -6,13 +6,14 @@ import pytest
 
 
 def test_prod_tiers_expect_redis_state_backends():
-    """生产档启动自检要求会话/限流走 redis（多副本共享）。"""
+    """生产档启动自检要求会话/限流/建库任务状态走 redis（多副本共享）。"""
     from app.config import TIER_BACKEND_EXPECTATIONS
 
     for tier in ("local-prod", "enterprise"):
         exp = TIER_BACKEND_EXPECTATIONS[tier]
         assert exp["SESSION_STORE_BACKEND"] == "redis", tier
         assert exp["RATE_LIMIT_BACKEND"] == "redis", tier
+        assert exp["INGEST_TASK_STORE_BACKEND"] == "redis", tier
     # prototype 档零依赖：不应强制 redis
     assert "SESSION_STORE_BACKEND" not in TIER_BACKEND_EXPECTATIONS["prototype"]
 
@@ -26,6 +27,7 @@ def test_validate_runtime_flags_wrong_state_backend():
         VECTORSTORE_BACKEND="chroma", RERANK_BACKEND="local", LLM_BACKEND="api",
         LLM_API_KEY="sk-test", JWT_SECRET="a-real-secret",
         SESSION_STORE_BACKEND="redis", RATE_LIMIT_BACKEND="redis",
+        INGEST_TASK_STORE_BACKEND="redis",
     )
     problems = validate_runtime(Settings(**base))
     # 本机/CI 未装 redis 包会有"缺少依赖"提示，但不该有"档位不一致"

@@ -6,7 +6,7 @@
 
 > **状态更新（2026-12-20，W3 已合并）**：波次 0–3 的工程改造已全部完成并合入 `main`
 > （PR #6/#7/#8/#9/#10/#11/#12）；波次 4.1 的 docker-compose 物料已落地，4.2 K8s 集群部署未做。
-> 当前验证基线：`240 passed / 5 skipped`，`verify_local.py` 7/7。下文保留原始执行步骤，
+> 当前验证基线：`252 passed / 5 skipped`，`verify_local.py` 7/7。下文保留原始执行步骤，
 > 并在每波次开头标注真实完成状态。
 
 ---
@@ -15,7 +15,7 @@
 
 1. **每一步都必须可回滚**：改配置开关能退回上一档，不删旧代码。
 2. **每一步都有验收命令**：跑完贴出真实输出，不靠"我觉得对了"。
-3. **每一步都补测试**：生产化不是加功能，是给已有功能加约束，测试数只增不减（当前 240 passed / 5 skipped，33 个测试文件）。
+3. **每一步都补测试**：生产化不是加功能，是给已有功能加约束，测试数只增不减（当前 252 passed / 5 skipped，34 个测试文件）。
 4. **依赖倒置不破**：新增实现一律走 `interfaces.py` 的 Protocol + `factory.py` 配置，不在业务代码里 `if backend == ...`。
 
 ---
@@ -59,7 +59,7 @@
 ### 波次 0 产出
 
 新增 `security/auth.py`、`retrieval/hybrid.py`；改 `api/main.py`、`generation/generator.py`、日志配置；新增 `scripts/show_hybrid.py`、`tests/test_security.py`、`tests/test_p0_hardening.py`、`tests/test_p3_hybrid.py`。
-**测试数**：现已纳入全量 240 passed / 5 skipped。**不需要任何 key 或下载**。
+**测试数**：现已纳入全量 252 passed / 5 skipped。**不需要任何 key 或下载**。
 
 ---
 
@@ -96,7 +96,7 @@
 
 | 子项 | 状态 | 验收命令 | 实测结果 |
 |---|---|---|---|
-| 注册表存储抽象 | ✅ | `pytest -q` | 全量 240 passed / 5 skipped（默认内存档不变） |
+| 注册表存储抽象 | ✅ | `pytest -q` | 全量 252 passed / 5 skipped（默认内存档不变） |
 | 租户配置落 PG | ✅ | `verify_pg_persistence.py` | 双进程模拟重启，配置与覆盖链都在 |
 | 空库播种 | ✅ | 独立空库 + `TENANT_STORE_BACKEND=pg` | default/law_firm/startup 自动写入 |
 | PG 集成测试 | ✅ | `KB_PG_TEST=1 pytest tests/test_tenancy_pg.py` | 5 passed |

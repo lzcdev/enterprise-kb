@@ -29,8 +29,8 @@
 | 档位 | 解析 | Embedding | 向量库 | 重排 | 状态 |
 |---|---|---|---|---|---|
 | prototype | PyMuPDF | 确定性哈希（无语义） | 内存字典 | 关键词启发式 | 内存会话/限流，零依赖跑通全链路 |
-| local-prod | Docling | Qwen3-Embedding-0.6B | Chroma | Qwen3-Reranker | Redis 共享状态（W3 启动自检要求） |
-| enterprise | Docling Serve | Qwen3-8B + vLLM | Milvus | vLLM Rerank | Redis 共享状态（W3 启动自检要求） |
+| local-prod | Docling | Qwen3-Embedding-0.6B | Chroma | Qwen3-Reranker | Redis 共享会话/限流/建库任务状态（启动自检要求） |
+| enterprise | Docling Serve | Qwen3-8B + vLLM | Milvus | vLLM Rerank | Redis 共享会话/限流/建库任务状态（启动自检要求） |
 
 > 原型档的哈希/启发式**只验证控制流、无语义质量**；真语义需切到 local-prod 并安装重依赖。
 > 各档位的能力边界见 [docs/PRODUCTION.md](docs/PRODUCTION.md)。
@@ -41,6 +41,7 @@
 |---|---|---|---|
 | `SESSION_STORE_BACKEND` | `memory` | `redis` | 会话记忆：多副本部署用 Redis 共享上下文 + TTL 自动过期 |
 | `RATE_LIMIT_BACKEND` | `memory` | `redis` | 限流计数：多副本共享配额，避免 N 副本放大 N 倍限额 |
+| `INGEST_TASK_STORE_BACKEND` | `memory` | `redis` | 异步建库任务状态：多副本下上传落 A、轮询落 B 也读到同一任务（避免 404）；Redis 档终态带原生 TTL |
 | `LLM_TIMEOUT_SECONDS` / `LLM_MAX_RETRIES` | `30` / `2` | — | OpenAI SDK 原生超时与重试，防上游卡顿挂死 worker |
 | `TOOL_TIMEOUT_SECONDS` | `10` | — | 单工具执行超时，兜底护栏（调用方及时返回） |
 
@@ -51,7 +52,7 @@
 | `LLM_CIRCUIT_ENABLED` | `false` | `true` | LLM 熔断：连续失败跳闸后快速失败，避免 worker 池被拖垮；打开时降级为返回检索片段（答案带 `degraded=true`） |
 | `LLM_CIRCUIT_FAILURE_THRESHOLD` / `_COOLDOWN_SECONDS` / `_HALF_OPEN_CALLS` | `5` / `60` / `1` | — | 熔断参数：连续失败阈值 / 冷却时长 / 半开试探请求数 |
 | `EMBEDDING_BASE_URL` | 空 | URL | embedding 独立部署端点；留空回退 `LLM_BASE_URL`（单端点部署兼容） |
-| 探针端点 | — | — | `/health/live` 进程存活（挂了才重启）、`/health/ready` 下游就绪（失败 503 摘流量，不重启）；原 `/health` 保留兼容 |
+| 探针端点 | — | — | `/health/live` 进程存活（挂了才重启）、`/health/ready` 按启用后端探测对应 DSN/依赖（PG 区分租户库 `PG_DSN` 与文档库 `DOCUMENTS_PG_DSN`；失败 503 摘流量，不重启）；原 `/health` 保留兼容 |
 
 **检索模式**（与档位独立组合）：
 
@@ -94,6 +95,7 @@
 - [x] W0+W1 数据地基（PR #10）：Milvus / MinIO / PG 元数据 / 异步建库流水线（幂等 chunk_id、批量 embed）
 - [x] W2 检索与生成质量（PR #11）：hybrid 默认化、中文分词、query rewrite、small-to-big、结果缓存、prompt 版本化
 - [x] W3 多副本与高可用（PR #12）：Redis 共享会话/限流、`/health/live` + `/health/ready` 双探针、LLM 熔断降级、embedding 端点解耦
+- [x] P0 生产可运行性补齐（PR #14 / #15）：生产后端依赖清单进镜像、readiness 按启用后端探测对应 DSN、异步建库任务状态可切 Redis 多副本共享
 - [x] CI/CD 与灰度蓝绿：GitHub Actions 四道卡点 + 分支保护门禁（已实测拦截）、状态机切流与秒级回滚。见 [docs/RELEASE.md](docs/RELEASE.md)
 - [x] 真语义模型蓝绿迁移：哈希 0.50 → Qwen3 0.75（+0.25），15 项测试固化模型-索引联动。见 [docs/ROLLOUT.md](docs/ROLLOUT.md)
 - [x] Vue3 管理后台 + Agent 工作台（PR #4/#5）：登录/文档管理/流式问答/租户配置/效果看板，Function Calling 双实现 + ReAct + 会话记忆
@@ -105,7 +107,7 @@
 # ★ 一键本地验证：7 层全链路（配置/解析/检索/生成/API/评测门禁/测试）
 .venv/bin/python scripts/verify_local.py
 
-# 全量单元测试（240 passed / 5 skipped）
+# 全量单元测试（252 passed / 5 skipped）
 .venv/bin/python -m pytest -q
 
 # 前端控制台：后端 + Vite 双终端启动（详见 docs/FRONTEND.md）
@@ -130,12 +132,13 @@ pip install -q psycopg2-binary chromadb          # 轻量依赖，无需 key/GPU
 .venv/bin/python scripts/verify_chroma_persistence.py  # 向量索引跨进程持久化
 # PG 集成测试（需本机 PG，默认跳过以免影响 CI）
 KB_PG_TEST=1 .venv/bin/python -m pytest -q tests/test_tenancy_pg.py
-# 切到 PG 后端：TENANT_STORE_BACKEND=pg PG_DSN=postgresql://... .venv/bin/python ...
+# 切到 PG 后端：TENANT_STORE_BACKEND=pg PG_DSN=postgresql://... \
+#   DOCUMENT_STORE_BACKEND=pg DOCUMENTS_PG_DSN=postgresql://... .venv/bin/python ...
 
 # W3 高可用：多副本共享状态 + 熔断 + 双探针（需本机起 Redis）
 # 说明：local-prod/enterprise 档启动自检要求 redis 后端；prototype 档仍可零依赖运行
-SESSION_STORE_BACKEND=redis RATE_LIMIT_BACKEND=redis LLM_CIRCUIT_ENABLED=true \
-  .venv/bin/python -m uvicorn app.api.main:app
+SESSION_STORE_BACKEND=redis RATE_LIMIT_BACKEND=redis INGEST_TASK_STORE_BACKEND=redis \
+  LLM_CIRCUIT_ENABLED=true .venv/bin/python -m uvicorn app.api.main:app
 curl http://127.0.0.1:8000/health/live   # 进程存活
 curl http://127.0.0.1:8000/health/ready  # 下游依赖就绪，失败返回 503 摘流量
 
@@ -201,7 +204,7 @@ docs/                 架构设计 + 生产改造 + 部署 + 评测 + 发布 + �
 .github/workflows/    CI 质量门 + CD 部署与灰度发布
 deploy/               docker-compose + schema.sql
 data/eval/            评测集 golden.json + 基线 baseline.json + 报告
-tests/                33 个测试文件，240 passed / 5 skipped
+tests/                34 个测试文件，252 passed / 5 skipped
 ```
 
 ## 架构特性
