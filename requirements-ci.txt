@@ -1,7 +1,7 @@
 # CI 专用轻量依赖：只装验证链路真正需要的包。
 # 为什么不用 requirements.txt？那份包含 docling/chromadb/sentence-transformers（间接拉 torch），
 # CI 每次跑都装会在几分钟到十几分钟，而且这些包在 prototype 档根本用不上。
-# 生产档依赖由镜像构建阶段单独安装（见 Dockerfile）。
+# 生产后端依赖见 requirements-prod.txt，镜像构建阶段安装。
 fastapi==0.115.6
 uvicorn==0.34.0
 python-multipart==0.0.20
