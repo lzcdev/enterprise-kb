@@ -138,6 +138,10 @@ class Settings(BaseSettings):
     INGEST_MAX_WORKERS: int = 2
     # 已完成任务保留时长（秒）：超时后 prune，防任务表无限增长。
     INGEST_TASK_TTL_SECONDS: int = 3600
+    # 任务状态后端：memory（默认，单机）/ redis（多副本共享）。
+    # 多副本下上传落副本 A、轮询落副本 B 必须读到同一任务状态，否则 404。
+    # redis 包延迟导入，prototype/CI 档零依赖。
+    INGEST_TASK_STORE_BACKEND: str = "memory"
     # 批量 embed 大小：一次性全量 embed 会打爆内存，分批是吞吐与稳定的平衡。
     EMBED_BATCH_SIZE: int = 32
 
@@ -215,6 +219,8 @@ TIER_BACKEND_EXPECTATIONS: dict[str, dict[str, str]] = {
         # W3 状态外置：多副本部署时进程内会话/限流各记各的，必须共享 Redis。
         "SESSION_STORE_BACKEND": "redis",
         "RATE_LIMIT_BACKEND": "redis",
+        # 异步建库任务状态同样外置：上传与轮询可能落不同副本。
+        "INGEST_TASK_STORE_BACKEND": "redis",
     },
     "enterprise": {
         "PARSER_BACKEND": "docling",
@@ -225,6 +231,7 @@ TIER_BACKEND_EXPECTATIONS: dict[str, dict[str, str]] = {
         "RETRIEVAL_MODE": "hybrid",
         "SESSION_STORE_BACKEND": "redis",
         "RATE_LIMIT_BACKEND": "redis",
+        "INGEST_TASK_STORE_BACKEND": "redis",
     },
 }
 
@@ -235,9 +242,10 @@ BACKEND_DEPENDENCIES: dict[str, dict[str, str | None]] = {
     "VECTORSTORE_BACKEND": {"memory": None, "chroma": "chromadb", "milvus": "pymilvus"},
     "RERANK_BACKEND": {"deterministic": None, "local": "sentence_transformers", "off": None},
     "LLM_BACKEND": {"mock": None, "api": "openai", "off": None},
-    # 状态后端：memory 零依赖；redis 需 redis-py。不进 TIER 期望表（可独立组合）。
+    # 状态后端：memory 零依赖；redis 需 redis-py。
     "SESSION_STORE_BACKEND": {"memory": None, "redis": "redis"},
     "RATE_LIMIT_BACKEND": {"memory": None, "redis": "redis"},
+    "INGEST_TASK_STORE_BACKEND": {"memory": None, "redis": "redis"},
     "OBJECT_STORE_BACKEND": {"local": None, "minio": "minio"},
     "DOCUMENT_STORE_BACKEND": {"json": None, "memory": None, "pg": "psycopg2"},
     # jieba 是可选增强：配了 jieba 没装包会启动自检提示，运行时仍回退 char 不崩。

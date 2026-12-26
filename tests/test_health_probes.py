@@ -54,6 +54,7 @@ def test_probe_skips_disabled_backends(monkeypatch):
     monkeypatch.setattr(settings, "DOCUMENT_STORE_BACKEND", "json")
     monkeypatch.setattr(settings, "SESSION_STORE_BACKEND", "memory")
     monkeypatch.setattr(settings, "RATE_LIMIT_BACKEND", "memory")
+    monkeypatch.setattr(settings, "INGEST_TASK_STORE_BACKEND", "memory")
     assert healthcheck.check_postgres() == (True, "")
     assert healthcheck.check_redis() == (True, "")
 
@@ -86,3 +87,123 @@ def test_probe_catches_downstream_error(monkeypatch):
     ok, err = healthcheck.check_redis()
     assert ok is False
     assert "simulated redis down" in err
+
+
+class _FakePGCursor:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def execute(self, sql):
+        assert "SELECT 1" in sql
+
+
+class _FakePGConn:
+    def cursor(self):
+        return _FakePGCursor()
+
+    def close(self):
+        pass
+
+
+def _install_fake_psycopg2(monkeypatch, connect_fn):
+    import sys
+    import types
+    fake_mod = types.ModuleType("psycopg2")
+    fake_mod.connect = connect_fn
+    monkeypatch.setitem(sys.modules, "psycopg2", fake_mod)
+
+
+def test_postgres_probe_uses_documents_dsn_for_document_store(monkeypatch):
+    """只启用 DOCUMENT_STORE_BACKEND=pg 时必须探 DOCUMENTS_PG_DSN。
+
+    修复前固定探 PG_DSN，compose 里只注入 DOCUMENTS_PG_DSN（指向 postgres 容器）
+    时会连 127.0.0.1 失败，/health/ready 永久 503。
+    """
+    from app.config import settings
+    monkeypatch.setattr(settings, "TENANT_STORE_BACKEND", "memory")
+    monkeypatch.setattr(settings, "DOCUMENT_STORE_BACKEND", "pg")
+    monkeypatch.setattr(settings, "PG_DSN", "postgresql://tenant:pw@127.0.0.1:5432/tenant_db")
+    monkeypatch.setattr(
+        settings, "DOCUMENTS_PG_DSN", "postgresql://doc:pw@postgres:5432/enterprise_kb")
+
+    seen = []
+
+    def connect(dsn, **kwargs):
+        seen.append(dsn)
+        if dsn != settings.DOCUMENTS_PG_DSN:
+            raise RuntimeError("must not probe tenant DSN when only document store is pg")
+        return _FakePGConn()
+
+    _install_fake_psycopg2(monkeypatch, connect)
+    assert healthcheck.check_postgres() == (True, "")
+    assert seen == [settings.DOCUMENTS_PG_DSN]
+
+
+def test_postgres_probe_checks_both_dsns_and_redacts_credentials(monkeypatch):
+    """租户库与文档库同时启用时分别探测；失败项带目标名与脱敏主机信息。"""
+    from app.config import settings
+    monkeypatch.setattr(settings, "TENANT_STORE_BACKEND", "pg")
+    monkeypatch.setattr(settings, "DOCUMENT_STORE_BACKEND", "pg")
+    monkeypatch.setattr(settings, "PG_DSN", "postgresql://u:pw-tenant@tenant-db:5432/tenants")
+    monkeypatch.setattr(
+        settings, "DOCUMENTS_PG_DSN", "postgresql://u:secret-docs@docs-db:5433/docs")
+    monkeypatch.setattr(settings, "SESSION_STORE_BACKEND", "memory")
+    monkeypatch.setattr(settings, "RATE_LIMIT_BACKEND", "memory")
+    monkeypatch.setattr(settings, "INGEST_TASK_STORE_BACKEND", "memory")
+    monkeypatch.setattr(settings, "RETRIEVAL_CACHE_ENABLED", False)
+    monkeypatch.setattr(settings, "VECTORSTORE_BACKEND", "memory")
+
+    seen = []
+
+    def connect(dsn, **kwargs):
+        seen.append(dsn)
+        if dsn == settings.DOCUMENTS_PG_DSN:
+            raise RuntimeError("connection refused")
+        return _FakePGConn()
+
+    _install_fake_psycopg2(monkeypatch, connect)
+
+    ok, err = healthcheck.check_postgres()
+    assert ok is False
+    assert seen == [settings.PG_DSN, settings.DOCUMENTS_PG_DSN]
+    assert "postgres.documents" in err
+    assert "docs-db:5433/docs" in err
+    assert "secret-docs" not in err  # 错误摘要不泄露密码
+
+    ready, checks = healthcheck.check_readiness()
+    assert ready is False
+    by_component = {c["component"]: c for c in checks}
+    assert by_component["postgres.tenants"]["ok"] is True
+    assert by_component["postgres.documents"]["ok"] is False
+    assert by_component["postgres.documents"]["error"]
+
+
+def test_ingest_task_store_redis_activates_redis_probe(monkeypatch):
+    """启用 Redis TaskStore 时 readiness 必须探 Redis；其它后端仍为 memory。"""
+    import sys
+    import types
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "SESSION_STORE_BACKEND", "memory")
+    monkeypatch.setattr(settings, "RATE_LIMIT_BACKEND", "memory")
+    monkeypatch.setattr(settings, "RETRIEVAL_CACHE_ENABLED", False)
+    monkeypatch.setattr(settings, "INGEST_TASK_STORE_BACKEND", "redis")
+    pings = []
+
+    class _Client:
+        def ping(self):
+            pings.append(True)
+            return True
+
+        def close(self):
+            pass
+
+    fake_mod = types.ModuleType("redis")
+    fake_mod.Redis = types.SimpleNamespace(from_url=lambda *a, **k: _Client())
+    monkeypatch.setitem(sys.modules, "redis", fake_mod)
+
+    assert healthcheck.check_redis() == (True, "")
+    assert pings == [True]

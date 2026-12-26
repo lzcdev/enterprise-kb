@@ -3,9 +3,10 @@
 > 本文回答三个问题：当前架构到底处在什么水平？上生产要补什么？怎么部署？
 > 所有结论基于对 `app/` 全部实现的逐行复核，不是泛泛而谈。
 
-> **状态更新（2026-12-20，W3 已合并）**：P0/P1/P2/P3 与 W0–W3 的工程改造均已合入 `main`；
+> **状态更新（2026-12-26，P0 可运行性补齐已合并）**：P0/P1/P2/P3 与 W0–W3 的工程改造均已合入 `main`；
+> PR #14 补齐生产后端依赖清单，PR #15 修复 readiness 按启用后端探测对应 DSN、异步建库任务状态可切 Redis 多副本共享。
 > 本文保留原始诊断与清单，并逐项标注完成状态。真正未落地的是**真集群联调 / 配置中心 / 监控告警**，
-> 不是代码骨架。验证基线：`240 passed / 5 skipped`，`verify_local.py` 7/7。
+> 不是代码骨架。验证基线：`252 passed / 5 skipped`，`verify_local.py` 7/7。
 
 ---
 
@@ -22,9 +23,9 @@
 | 分层配置覆盖 | `tenancy/registry.py` | 只存差异、来源追踪，解决几万租户配置爆炸 |
 | 空结果短路 | `rag_service.py` | 无证据不调 LLM，防幻觉的第一性设计 |
 | 对象存储 / 元数据分离 | `services/object_store.py`、`services/document_store_pg.py` | 原文走 MinIO、元数据走 PG，本地档仍可零依赖运行 |
-| 异步建库状态机 | `services/ingest_tasks.py` | `pending→parsing→chunking→embedding→done/failed`，幂等 chunk_id + 批量 embed |
+| 异步建库状态机 | `services/ingest_tasks.py` | `pending→parsing→chunking→embedding→done/failed`，幂等 chunk_id + 批量 embed；`TaskStore` 可切 Redis 多副本共享 |
 | LLM 熔断降级 | `generation/circuit_breaker.py`、`factory.py` | 连续失败跳闸后返回检索片段，答案标 `degraded=true`，避免 worker 池被拖垮 |
-| 双探针 | `observability/healthcheck.py`、`api/main.py` | `/health/live` 只判进程，`/health/ready` 探下游，失败 503 摘流量 |
+| 双探针 | `observability/healthcheck.py`、`api/main.py` | `/health/live` 只判进程，`/health/ready` 按启用后端探下游（PG 区分 `PG_DSN` 与 `DOCUMENTS_PG_DSN`），失败 503 摘流量 |
 
 ### 1.2 原型替身与生产替换项（均可通过配置切换）
 
@@ -34,7 +35,7 @@
 | Rerank | `DeterministicReranker`（2-gram 重叠） | `LocalReranker` Qwen3-Reranker（CrossEncoder）/ vLLM Rerank |
 | LLM | `MockLLM`（抽取式，会选错证据） | `OpenAILikeLLM`（DeepSeek 等）+ `CircuitBreakerLLM` 熔断包装 |
 | 向量库 | `InMemoryStore`（进程内存，重启丢失） | Chroma 持久化 / Milvus（`partition_key` 租户分区） |
-| 租户注册表 | 内存 dict（重启丢失） | PostgreSQL + Redis 共享会话/限流状态 |
+| 租户注册表 | 内存 dict（重启丢失） | PostgreSQL + Redis 共享会话/限流/建库任务状态 |
 | 原文存储 | 本地文件路径 | MinIO / S3（`ObjectStore` 契约） |
 | 文档元数据 | JSON 文件 | PostgreSQL（`DocumentStore` 契约） |
 | 迁移脚本 | 只打印日志的骨架 | `scripts/migrate_qwen3.py` 五步真跑（建绿→双写→影子读→切流→回滚） |
@@ -67,14 +68,14 @@
 
 **③ 可观测性（✅ 基础，🟡 平台化）**
 - ✅ 结构化日志（JSON）+ trace_id 贯穿全链路
-- ✅ 健康检查分 readiness（`/health/ready`，探下游）和 liveness（`/health/live`，只判进程）
+- ✅ 健康检查分 readiness（`/health/ready`，按启用后端探下游，PG 分别探 `PG_DSN` / `DOCUMENTS_PG_DSN`）和 liveness（`/health/live`，只判进程）
 - ⬜ OpenTelemetry 链路追踪：解析→检索→重排→生成每段耗时（未接）
 - ⬜ 核心指标看板：QPS、P95 延迟、首字延迟、召回空结果率、引用校验失败率、租户配额使用率（未接）
 
 ### P1：上生产后影响质量（✅ 主体完成，PR #7 / #11）
 
 **④ 离线建库流水线（✅ PR #10）**
-- ✅ 异步建库：`POST /documents/upload/async` 返回 task_id，`GET /documents/tasks/{task_id}` 查状态；内存 TaskStore + 线程池（可替换为 Celery/RQ）
+- ✅ 异步建库：`POST /documents/upload/async` 返回 task_id，`GET /documents/tasks/{task_id}` 查状态；`TaskStore` 可切 Redis（`INGEST_TASK_STORE_BACKEND`，多副本共享），执行器为进程内线程池（可替换为 Celery/RQ）
 - ✅ 状态机：`pending → parsing → chunking → embedding → done/failed`，失败写入 failed
 - ✅ 增量更新：文档 `content_hash` 比对，重复上传直接复用；变更按 doc_id 删旧 chunk 再插新
 - ✅ 批量 embed：W0+W1 改为 batch 32/64，不再逐条 `embed([text])`
@@ -98,7 +99,7 @@
 ### P2：规模化与团队效率（🟡 代码就绪，平台未落地）
 
 **⑦ 弹性与高可用**
-- ✅ 在线服务无状态化：会话/限流计数可切 Redis，多副本共享；`/health/live` + `/health/ready` 供 K8s 探活摘流量
+- ✅ 在线服务无状态化：会话/限流计数/建库任务状态可切 Redis，多副本共享；`/health/live` + `/health/ready` 供 K8s 探活摘流量
 - ✅ 熔断降级：LLM 连续失败跳闸后返回检索片段，答案标 `degraded=true`（W3）
 - ✅ 推理地址解耦：`EMBEDDING_BASE_URL` 可独立部署 embedding，留空回退 `LLM_BASE_URL`
 - ⬜ HPA 按 QPS 扩缩容、vLLM 独立扩缩（GPU/CPU 分离）、Milvus 集群化与分片（部署阶段）
@@ -138,7 +139,7 @@
 |---|---|---|
 | api | 自建 Dockerfile | FastAPI 在线服务，非 root + `/health/ready` 健康检查 |
 | postgres | postgres:16 | 租户 / 文档元数据（首次启动自动执行 `schema.sql`） |
-| redis | redis:7 | 共享会话 / per-tenant 限流 / 检索缓存（W3，`requirepass`） |
+| redis | redis:7 | 共享会话 / per-tenant 限流 / 建库任务状态 / 检索缓存（W3，`requirepass`） |
 | chroma | chromadb/chroma | 默认向量库；enterprise 档可切 Milvus |
 | minio | minio | 原始文件对象存储（W0+W1） |
 | embed/rerank | 进程内加载 | 可经 `EMBEDDING_BASE_URL` 指向独立服务（未部署） |
@@ -158,7 +159,7 @@
 - **灰度发布**：namespace 版本化 + 配置中心切流，天然支持蓝绿；配合 K8s 的滚动更新做双层灰度
 - **Ingress**：按租户域名/路径路由，TLS 终止
 
-> 当前异步任务用内存 TaskStore + 线程池，K8s 阶段需替换为独立队列 worker；在线服务本身已无状态化。
+> 异步任务状态可外置 Redis（`INGEST_TASK_STORE_BACKEND=redis`，多副本共享）；执行器仍为进程内线程池，K8s 阶段再把执行器替换为独立队列 worker；在线服务本身已无状态化。
 
 ### 3.4 迁移上线流程（✅ 五步已由 `scripts/migrate_qwen3.py` 真跑）
 

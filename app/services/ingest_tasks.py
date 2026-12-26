@@ -10,15 +10,18 @@
                               ↘ failed（任一步异常）
 
 设计要点：
-1. TaskStore 用 Protocol：内存实现（单机）+ 后续可换 Redis/PG（多副本共享）；
-   与 SessionStore/RateLimiter 同款模式，换后端不改调用方。
+1. TaskStore 用 Protocol：内存实现（单机默认）+ Redis 实现（多副本共享，
+   `INGEST_TASK_STORE_BACKEND=redis`）；与 SessionStore/RateLimiter 同款模式，
+   换后端不改调用方。
 2. 复合键 (tenant_id, task_id)：A 租户猜到 B 的 task_id 也查不到，防越权。
 3. threading.Lock：API 同步路由跑线程池，多线程读写必须加锁（真实的并发坑）。
-4. TTL 清理：已完成任务保留一段时间后淘汰，防止任务表无限增长泄漏内存。
+4. TTL 清理：已完成任务保留一段时间后淘汰，防止任务表无限增长泄漏内存；
+   Redis 档终态 key 另带原生 EX 自动过期，prune 仍保留作协议兜底。
 5. 线程池上限可配：限制并发建库数，避免一次性把 CPU/显存打满。
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -69,7 +72,7 @@ class TaskStore(Protocol):
 
 
 class InMemoryTaskStore:
-    """进程内任务存储。多副本部署需换 Redis（协议已预留）。"""
+    """进程内任务存储。多副本部署切 Redis（见 RedisTaskStore）。"""
 
     def __init__(self):
         self._tasks: dict[str, dict[str, IngestTask]] = {}
@@ -112,6 +115,123 @@ class InMemoryTaskStore:
         return removed
 
 
+class RedisTaskStore:
+    """Redis 版任务存储：多副本共享任务状态，上传落 A、轮询落 B 也能查到。
+
+    Key 设计：
+      kb:ingest:task:{tenant_id}:{task_id} → JSON 任务快照
+      kb:ingest:idx:{tenant_id}            → Set(task_id)，供按租户列表查询
+    复合键带 tenant_id，与内存档一样隔离跨租户查询。
+
+    TTL：终态任务写入时带 EX（INGEST_TASK_TTL_SECONDS），Redis 自动淘汰；
+    prune() 仍实现 TaskStore 协议（SCAN 清理超龄终态任务并返回数量），
+    供定时任务或显式清理使用。非终态任务不设过期——worker 可能还在跑。
+
+    redis 包延迟导入：仅选 redis 后端才需要，prototype/CI 零依赖。
+    写路径与 RedisSessionStore 一样是读-改-写非原子；单个任务通常只有一个
+    worker 推进状态，冲突面小，多写场景可换 WATCH/MULTI 或 Lua 脚本。
+    """
+
+    _TASK_PREFIX = "kb:ingest:task:"
+    _INDEX_PREFIX = "kb:ingest:idx:"
+
+    def __init__(self, redis_url: str | None = None, *,
+                 ttl_seconds: int | None = None, client=None):
+        if client is None:
+            try:
+                import redis  # 延迟导入：只选 redis 后端时才需要
+            except ImportError as exc:
+                raise RuntimeError(
+                    "INGEST_TASK_STORE_BACKEND=redis 需要安装 redis 包：pip install redis"
+                ) from exc
+            client = redis.Redis.from_url(redis_url or settings.REDIS_URL)
+        self._client = client
+        self.ttl_seconds = ttl_seconds or settings.INGEST_TASK_TTL_SECONDS
+
+    @staticmethod
+    def _decode(value) -> str:
+        return value.decode() if isinstance(value, bytes) else str(value)
+
+    def _key(self, tenant_id: str, task_id: str) -> str:
+        return f"{self._TASK_PREFIX}{tenant_id}:{task_id}"
+
+    def _index_key(self, tenant_id: str) -> str:
+        return f"{self._INDEX_PREFIX}{tenant_id}"
+
+    @staticmethod
+    def _dump(task: IngestTask) -> str:
+        return json.dumps(task.to_dict(), ensure_ascii=False)
+
+    def _write(self, task: IngestTask) -> None:
+        key = self._key(task.tenant_id, task.task_id)
+        if task.status in TERMINAL_STATES:
+            self._client.set(key, self._dump(task), ex=self.ttl_seconds)
+        else:
+            self._client.set(key, self._dump(task))
+
+    def create(self, task: IngestTask) -> None:
+        self._write(task)
+        self._client.sadd(self._index_key(task.tenant_id), task.task_id)
+
+    def get(self, tenant_id: str, task_id: str) -> Optional[IngestTask]:
+        raw = self._client.get(self._key(tenant_id, task_id))
+        if raw is None:
+            return None
+        return IngestTask(**json.loads(raw))
+
+    def update(self, tenant_id: str, task_id: str, **fields) -> Optional[IngestTask]:
+        task = self.get(tenant_id, task_id)
+        if task is None:
+            return None
+        for key, value in fields.items():
+            setattr(task, key, value)
+        task.updated_at = time.time()
+        self._write(task)
+        return task
+
+    def list_by_tenant(self, tenant_id: str) -> list[IngestTask]:
+        index_key = self._index_key(tenant_id)
+        tasks: list[IngestTask] = []
+        for raw_id in self._client.smembers(index_key) or ():
+            task_id = self._decode(raw_id)
+            raw = self._client.get(self._key(tenant_id, task_id))
+            if raw is None:
+                # key 已被 TTL 自动淘汰：顺手清掉索引里的悬空成员
+                self._client.srem(index_key, task_id)
+                continue
+            tasks.append(IngestTask(**json.loads(raw)))
+        return sorted(tasks, key=lambda t: t.created_at, reverse=True)
+
+    def prune(self, max_age_seconds: float) -> int:
+        """清理过期终态任务。非终态任务即使超时也不删——可能还在后台跑。"""
+        cutoff = time.time() - max_age_seconds
+        removed = 0
+        for raw_key in self._client.scan_iter(match=f"{self._TASK_PREFIX}*"):
+            key = self._decode(raw_key)
+            raw = self._client.get(key)
+            if raw is None:
+                continue
+            try:
+                task = IngestTask(**json.loads(raw))
+            except (TypeError, ValueError):
+                continue  # 损坏快照不阻塞上传链路的 prune
+            if task.status in TERMINAL_STATES and task.updated_at < cutoff:
+                self._client.delete(key)
+                self._client.srem(self._index_key(task.tenant_id), task.task_id)
+                removed += 1
+        return removed
+
+
+def build_task_store() -> TaskStore:
+    """按配置构造任务存储：memory（默认单机）/ redis（多副本共享）。"""
+    backend = getattr(settings, "INGEST_TASK_STORE_BACKEND", "memory")
+    if backend == "redis":
+        return RedisTaskStore()
+    if backend == "memory":
+        return InMemoryTaskStore()
+    raise ValueError(f"未知 INGEST_TASK_STORE_BACKEND: {backend}")
+
+
 class IngestPipeline:
     """异步建库编排：提交任务 → 线程池执行 → 状态机推进。
 
@@ -124,7 +244,7 @@ class IngestPipeline:
                  max_workers: Optional[int] = None,
                  task_ttl_seconds: Optional[int] = None):
         self.build_fn = build_fn
-        self.store = store or InMemoryTaskStore()
+        self.store = store if store is not None else build_task_store()
         self.max_workers = max_workers or settings.INGEST_MAX_WORKERS
         self.task_ttl_seconds = task_ttl_seconds or settings.INGEST_TASK_TTL_SECONDS
         self._executor = ThreadPoolExecutor(max_workers=self.max_workers,

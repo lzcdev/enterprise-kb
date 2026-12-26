@@ -103,6 +103,8 @@ services:
       # W3 状态外置：多副本共享会话/限流计数（TIER=local-prod 档启动自检要求 redis）。
       SESSION_STORE_BACKEND: ${SESSION_STORE_BACKEND:-redis}
       RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-redis}
+      # 异步建库任务状态外置：多副本下上传落 A、轮询落 B 也读到同一任务状态。
+      INGEST_TASK_STORE_BACKEND: ${INGEST_TASK_STORE_BACKEND:-redis}
       REDIS_URL: redis://:${REDIS_PASSWORD:-dev_redis_change_me}@redis:6379/0
       # W3 熔断 + 推理分离：上游 LLM 熔断降级；embedding 可独立部署（留空回退 LLM_BASE_URL）。
       LLM_CIRCUIT_ENABLED: ${LLM_CIRCUIT_ENABLED:-true}
