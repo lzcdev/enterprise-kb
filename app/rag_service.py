@@ -124,8 +124,11 @@ class RAGService:
                 from app.retrieval.cache import build_retrieval_cache, cache_key
                 self._cache = build_retrieval_cache()  # type: ignore[attr-defined]
                 self._cache_key_fn = cache_key
+            from app.retrieval.cache import retrieval_cache_generation
+            generation = retrieval_cache_generation(tenant_id)
             key = self._cache_key_fn(tenant_id, namespace or "", question,  # type: ignore[attr-defined]
-                                     top_k=k, threshold=threshold)
+                                     top_k=k, threshold=threshold,
+                                     generation=generation)
             hit = self._cache.get(key)  # type: ignore[attr-defined]
             if hit is not None:
                 log_event("retrieve_cache_hit", tenant_id=tenant_id, namespace=namespace or "")

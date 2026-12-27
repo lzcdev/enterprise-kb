@@ -136,3 +136,32 @@ def test_validate_runtime_flags_jieba_when_selected():
     import importlib.util
     if importlib.util.find_spec("jieba") is None:
         assert any("jieba" in p for p in problems)
+
+
+def test_cache_key_changes_with_knowledge_generation():
+    """文档增删后知识代次变化，新 key 不再命中旧召回结果。"""
+    a = cache_key("t1", "ns", "质保多久", top_k=10, threshold=0.3, generation="0")
+    b = cache_key("t1", "ns", "质保多久", top_k=10, threshold=0.3, generation="1")
+    assert a != b
+
+
+def test_service_cache_miss_after_document_invalidation(monkeypatch):
+    """回归：删文档后缓存仍引用旧 doc_id，必须靠代次推进立即失效。"""
+    from app.config import settings as cfg
+    from app.retrieval import cache as cache_mod
+
+    monkeypatch.setattr(cfg, "RETRIEVAL_CACHE_ENABLED", True)
+    monkeypatch.setattr(cfg, "RETRIEVAL_CACHE_BACKEND", "memory")
+    monkeypatch.setattr(cache_mod, "build_retrieval_cache",
+                        lambda: InMemoryRetrievalCache(ttl_seconds=60))
+    r = _CountingRetriever()
+    svc = RAGService(retriever=r, reranker=False, llm=FakeLLM())
+    tenant = "cache-invalidation-tenant"
+
+    svc.answer("质保多久", tenant_id=tenant)
+    svc.answer("质保多久", tenant_id=tenant)
+    assert r.calls == 1
+
+    cache_mod.invalidate_retrieval_cache(tenant)
+    svc.answer("质保多久", tenant_id=tenant)
+    assert r.calls == 2

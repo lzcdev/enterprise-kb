@@ -29,10 +29,13 @@ from typing import Optional, Protocol, runtime_checkable
 
 from app.config import settings
 from app.factory import active_namespace, get_parser
+from app.retrieval.cache import invalidate_retrieval_cache
 from app.ingestion.splitter import RecursiveSplitter, section_to_chunks
 from app.interfaces import VectorRecord
 from app.tenancy.registry import TenantRegistry
-from app.services.object_store import ObjectStore, LocalObjectStore, safe_object_key
+from app.services.object_store import (
+    ObjectStore, LocalObjectStore, build_object_store, safe_object_key,
+)
 
 SUPPORTED_SUFFIXES = {".pdf", ".docx", ".md", ".txt"}
 MAX_FILE_BYTES = 20 * 1024 * 1024  # 20MB：原型项目的合理上限，生产应走对象存储+分片
@@ -144,9 +147,14 @@ class DocumentService:
         self.registry = registry
         self.store = store
         self.upload_dir = upload_dir or (settings.DATA_DIR / "uploads")
-        # 原文存储：默认 LocalObjectStore 指向 upload_dir，行为与历史完全一致；
-        # 企业档注入 MinIOObjectStore，原文进对象存储，多副本/重启不丢。
-        self.objects = object_store or LocalObjectStore(self.upload_dir)
+        # 原文存储：local 档与历史一致直接映射到 upload_dir（显式注入优先）；
+        # 其它档（minio）必须走 build_object_store 工厂，否则配了后端仍写本地盘。
+        if object_store is not None:
+            self.objects = object_store
+        elif settings.OBJECT_STORE_BACKEND == "local":
+            self.objects = LocalObjectStore(self.upload_dir)
+        else:
+            self.objects = build_object_store(self.upload_dir)
 
     def _require_allowed(self, tenant_id: str, filename: str, size: int) -> str:
         """前置校验：租户身份 -> 后缀白名单 -> 大小 -> 类型权限 -> 配额。"""
@@ -265,6 +273,8 @@ class DocumentService:
             info.status = "failed"
             info.error = str(exc)[:300]
         self.store.add(info)
+        if info.status == "ready":
+            invalidate_retrieval_cache(tenant_id)
         return info
 
     def ingest_async_build(self, tenant_id: str, filename: str, content: bytes,
@@ -285,8 +295,26 @@ class DocumentService:
             source_type=source_type, size_bytes=len(content),
             content_hash=content_hash,
         )
-        self._build_index(info, object_key, content_hash, on_stage=on_stage)
+        try:
+            self._build_index(info, object_key, content_hash, on_stage=on_stage)
+        except Exception:
+            # 异步失败的任务只记 failed，不产生文档元数据；必须把刚上传的原文
+            # 和可能已部分写入的向量清掉，否则对象库里会留下无人引用的孤儿对象，
+            # 重试一次就多一份（真实联调中 embedding 失败后复现）。
+            try:
+                self.objects.delete(object_key)
+            except Exception:
+                pass
+            try:
+                self.retriever.store.delete_by_metadata(
+                    active_namespace(),
+                    {"tenant_id": tenant_id, "doc_id": doc_id},
+                )
+            except Exception:
+                pass
+            raise
         self.store.add(info)
+        invalidate_retrieval_cache(tenant_id)
         return {"doc_id": doc_id, "chunk_count": info.chunk_count}
 
     def list_documents(self, tenant_id: str) -> list[DocumentInfo]:
@@ -309,6 +337,9 @@ class DocumentService:
         for ns in {namespace, active_namespace()}:
             store.delete_by_metadata(ns, {"tenant_id": tenant_id, "doc_id": doc_id})
         self.store.delete(tenant_id, doc_id)
+        # 元数据删除成功即推进知识代次：缓存里旧的召回结果不再被命中，
+        # 否则 TTL 内仍会引用已删除文档的 doc_id / 切片（实测复现）。
+        invalidate_retrieval_cache(tenant_id)
         # 原文同步删：key 用与上传时同一套规则重建（filename 已在元数据里）。
         # 兼容历史数据：老记录落的是 tenant/doc_id.ext 扁平路径，若对象存储里
         # 按新规则找不到，再尝试删老路径，避免升级后残留孤儿原文。

@@ -40,12 +40,53 @@ def _from_dicts(items: list[dict]) -> list[ScoredChunk]:
 
 
 def cache_key(tenant_id: str, namespace: str, question: str,
-              *, top_k: int, threshold: float) -> str:
-    """构造缓存 key：租户 + namespace + 查询参数（query 哈希，避免超长 key）。"""
-    payload = json.dumps({"q": question, "k": top_k, "t": threshold},
+              *, top_k: int, threshold: float, generation: str = "0") -> str:
+    """构造缓存 key：租户 + namespace + 知识代次 + 查询参数（query 哈希）。"""
+    payload = json.dumps({"q": question, "k": top_k, "t": threshold,
+                          "g": generation},
                          sort_keys=True, ensure_ascii=False)
     qhash = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
     return f"kb:cache:{tenant_id}:{namespace or '-'}:{qhash}"
+
+
+# 知识代次：文档增删后自增，缓存 key 带代次，旧召回结果自然不再命中。
+# 不扫描删除缓存键（多副本下也删不到别的进程/机器），靠 key 失效 + TTL 过期。
+_generation_lock = Lock()
+_generations: dict[str, int] = {}
+_gen_redis_client = None
+
+
+def _gen_redis():
+    global _gen_redis_client
+    if _gen_redis_client is None:
+        import redis
+        _gen_redis_client = redis.Redis.from_url(settings.REDIS_URL)
+    return _gen_redis_client
+
+
+def _gen_key(tenant_id: str) -> str:
+    return f"kb:cachegen:{tenant_id}"
+
+
+def retrieval_cache_generation(tenant_id: str) -> str:
+    """当前知识代次。memory 后端用进程内计数；redis 后端多副本共享 INCR 计数。"""
+    if getattr(settings, "RETRIEVAL_CACHE_BACKEND", "memory") == "redis":
+        raw = _gen_redis().get(_gen_key(tenant_id))
+        return raw.decode() if isinstance(raw, bytes) else (raw or "0")
+    with _generation_lock:
+        return str(_generations.get(tenant_id, 0))
+
+
+def invalidate_retrieval_cache(tenant_id: str) -> None:
+    """文档增删后调用：推进该租户的知识代次。故障不阻断文档写入（最坏 TTL 内旧缓存）。"""
+    try:
+        if getattr(settings, "RETRIEVAL_CACHE_BACKEND", "memory") == "redis":
+            _gen_redis().incr(_gen_key(tenant_id))
+        else:
+            with _generation_lock:
+                _generations[tenant_id] = _generations.get(tenant_id, 0) + 1
+    except Exception:  # noqa: BLE001 - 缓存代次失效不能阻断文档写入
+        pass
 
 
 class InMemoryRetrievalCache:

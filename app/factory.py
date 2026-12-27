@@ -59,7 +59,8 @@ def get_vectorstore() -> VectorStore:
         return InMemoryStore()
     if backend == "chroma":
         from app.retrieval.vectorstore_chroma import ChromaStore
-        return ChromaStore(persist_dir=str(settings.CHROMA_PERSIST_DIR))
+        return ChromaStore(persist_dir=str(settings.CHROMA_PERSIST_DIR),
+                           url=settings.CHROMA_URL)
     if backend == "milvus":
         from app.retrieval.vectorstore_milvus import MilvusStore
         return MilvusStore(uri=settings.MILVUS_URI)

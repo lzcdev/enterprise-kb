@@ -208,6 +208,21 @@ class HybridRetriever:
         # namespace -> (建索引时的文档数, BM25Index)
         self._indexes: dict[str, tuple[int, BM25Index]] = {}
 
+    # 透明转发底层 retriever 的属性：DocumentService 等调用方按 Retriever 契约
+    # 读 .embedder / .store / .namespace；生产档默认 RETRIEVAL_MODE=hybrid，
+    # 少了这些转发会让建库/删向量直接 AttributeError。
+    @property
+    def embedder(self):
+        return self.retriever.embedder
+
+    @property
+    def store(self):
+        return self.retriever.store
+
+    @property
+    def namespace(self) -> str:
+        return self.retriever.namespace
+
     def build_bm25(self, documents: list[ScoredChunk]) -> None:
         """手动建 BM25 索引（离线脚本/demo 用）。retrieve 优先用自动索引。"""
         self.bm25.build(documents)

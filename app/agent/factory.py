@@ -21,10 +21,11 @@ def build_agent(rag_service: RAGService | None = None, *, llm=None,
     registry.register(CurrentTimeTool())
 
     # LLM 显式传入优先；否则按配置造。mock 档零 key，api 档走真 Function Calling。
+    # 统一走 app.factory.get_llm()：它读全局配置并按 LLM_CIRCUIT_ENABLED 包熔断，
+    # 与 /ask 主链路同一套韧性保护（agent/factory 自己不再拼 api_key/base_url）。
     resolved_llm = llm
     if resolved_llm is None and settings.LLM_BACKEND == "api":
-        resolved_llm = get_llm("api", api_key=settings.LLM_API_KEY,
-                               base_url=settings.LLM_BASE_URL, model=settings.LLM_MODEL)
+        resolved_llm = get_llm()
 
     return AgentRunner(
         registry=registry,
