@@ -100,3 +100,40 @@ def test_document_service_uses_object_store(tmpdir_path):
 
     assert svc.delete("default", info.doc_id)
     assert not obj.exists(expected_key)
+
+
+def test_async_ingest_failure_cleans_up_uploaded_object(tmpdir_path, monkeypatch):
+    """回归：建库失败时任务只落 failed，不能把原文留在对象库成孤儿对象。
+
+    真实联调中 embedding 阶段失败后，MinIO 里多出一份无元数据引用的原文；
+    失败重试一次就多一份。失败路径必须清理刚上传的对象。
+    """
+    from app.services.document_service import DocumentService, DocumentStore
+    from app.retrieval.vectorstore_memory import InMemoryStore
+    from app.retrieval.embedding_local import DeterministicEmbedder
+    from app.tenancy.registry import default_registry
+
+    obj = LocalObjectStore(tmpdir_path / "objects")
+    store = InMemoryStore()
+    store.create_namespace("kb__test__v1", 8)
+    emb = DeterministicEmbedder(dimension=8)
+    retriever = types.SimpleNamespace(
+        embedder=emb, store=store, retrieve=lambda *a, **k: [])
+    doc_store = DocumentStore()
+    svc = DocumentService(retriever, default_registry(), doc_store,
+                          upload_dir=tmpdir_path / "uploads", object_store=obj)
+
+    import app.services.document_service as ds
+    monkeypatch.setattr(ds, "active_namespace", lambda: "kb__test__v1")
+    seen = {}
+
+    def boom(self, info, object_key, content_hash, *, on_stage=None):
+        seen["key"] = object_key
+        raise RuntimeError("embedding backend down")
+
+    monkeypatch.setattr(DocumentService, "_build_index", boom)
+    with pytest.raises(RuntimeError, match="embedding backend down"):
+        svc.ingest_async_build("default", "manual.md", b"# title\n\nbody text")
+    assert seen["key"].startswith("default/")
+    assert not obj.exists(seen["key"])
+    assert doc_store.list("default") == []

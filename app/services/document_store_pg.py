@@ -8,12 +8,18 @@
 
 沿用 tenancy/store_pg.py 的模式：psycopg2 延迟导入、建表幂等、ON CONFLICT 幂等写入。
 表结构见 deploy/schema.sql 的 documents 表（新增列请同步改 _row_to_info 的顺序）。
+
+连接管理：psycopg2 长连接可能被服务端重启/网络闪断掐掉，且 connection 非线程安全。
+这里用进程内锁串行访问 + 断线自动重连重试一次（写 SQL 均幂等：ON CONFLICT / 先查后删）。
 """
 from __future__ import annotations
 
-from typing import Optional
+import threading
+from typing import Callable, Optional, TypeVar
 
 from app.services.document_service import DocumentInfo
+
+T = TypeVar("T")
 
 
 class PGDocumentStore:
@@ -23,19 +29,62 @@ class PGDocumentStore:
         self.dsn = dsn
         self.table = table  # 允许测试用临时表名隔离
         self._conn = None
+        self._lock = threading.RLock()
+
+    def _connect(self):
+        try:
+            import psycopg2
+            from psycopg2.extras import RealDictCursor
+        except ImportError as exc:
+            raise RuntimeError(
+                "DOCUMENT_STORE_BACKEND=pg 需要 psycopg2-binary："
+                "pip install psycopg2-binary，并先起 postgres 容器。"
+            ) from exc
+        return psycopg2.connect(self.dsn, cursor_factory=RealDictCursor)
 
     def _load(self):
         if self._conn is None:
-            try:
-                import psycopg2
-                from psycopg2.extras import RealDictCursor
-            except ImportError as exc:
-                raise RuntimeError(
-                    "DOCUMENT_STORE_BACKEND=pg 需要 psycopg2-binary："
-                    "pip install psycopg2-binary，并先起 postgres 容器。"
-                ) from exc
-            self._conn = psycopg2.connect(self.dsn, cursor_factory=RealDictCursor)
+            self._conn = self._connect()
         return self._conn
+
+    @staticmethod
+    def _is_disconnect(exc: Exception) -> bool:
+        """连接级故障才重连；SQL 语法/约束错误（ProgrammingError 等）直接抛。"""
+        try:
+            import psycopg2
+        except ImportError:
+            return False
+        return isinstance(exc, (psycopg2.OperationalError, psycopg2.InterfaceError))
+
+    def _drop_conn(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass  # 连接已经坏了，close 失败无需掩盖原始错误
+
+    def _call(self, fn: Callable[[object], T]) -> T:
+        """带锁执行并在连接断开时重连重试一次。
+
+        PG 重启后池里的长连接会变成死连接（server closed the connection
+        unexpectedly）；不重连的话 Readiness 用新连接探活成功，业务请求却全 500。
+        """
+        with self._lock:
+            for attempt in (0, 1):
+                conn = self._load()
+                try:
+                    return fn(conn)
+                except Exception as exc:
+                    if attempt == 0 and self._is_disconnect(exc):
+                        self._drop_conn()
+                        continue
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        self._drop_conn()
+                    raise
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def init_schema(self) -> None:
         """建表（生产用 Alembic 迁移；这里保持 demo 零额外依赖）。"""
@@ -57,10 +106,13 @@ class PGDocumentStore:
         CREATE INDEX IF NOT EXISTS idx_{self.table}_hash
             ON {self.table} (tenant_id, content_hash);
         """
-        conn = self._load()
-        with conn.cursor() as cur:
-            cur.execute(sql)
-        conn.commit()
+
+        def op(conn):
+            with conn.cursor() as cur:
+                cur.execute(sql)
+            conn.commit()
+
+        self._call(op)
 
     def add(self, info: DocumentInfo) -> None:
         """幂等写入（ON CONFLICT 更新），重试不报错。"""
@@ -75,70 +127,81 @@ class PGDocumentStore:
             created_at = EXCLUDED.created_at, content_hash = EXCLUDED.content_hash,
             namespace = EXCLUDED.namespace;
         """
-        conn = self._load()
-        with conn.cursor() as cur:
-            cur.execute(sql, (
-                info.doc_id, info.tenant_id, info.filename, info.source_type,
-                info.size_bytes, info.chunk_count, info.status, info.error,
-                info.created_at, info.content_hash, info.namespace,
-            ))
-        conn.commit()
+        params = (
+            info.doc_id, info.tenant_id, info.filename, info.source_type,
+            info.size_bytes, info.chunk_count, info.status, info.error,
+            info.created_at, info.content_hash, info.namespace,
+        )
+
+        def op(conn):
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+            conn.commit()
+
+        self._call(op)
 
     def get(self, tenant_id: str, doc_id: str) -> Optional[DocumentInfo]:
-        conn = self._load()
-        with conn.cursor() as cur:
-            cur.execute(
-                f"SELECT * FROM {self.table} WHERE tenant_id = %s AND doc_id = %s",
-                (tenant_id, doc_id),
-            )
-            row = cur.fetchone()
-        return self._row_to_info(row) if row else None
+        def op(conn):
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT * FROM {self.table} WHERE tenant_id = %s AND doc_id = %s",
+                    (tenant_id, doc_id),
+                )
+                row = cur.fetchone()
+            return self._row_to_info(row) if row else None
+
+        return self._call(op)
 
     def list(self, tenant_id: str) -> list[DocumentInfo]:
-        conn = self._load()
-        with conn.cursor() as cur:
-            cur.execute(
-                f"SELECT * FROM {self.table} WHERE tenant_id = %s ORDER BY created_at DESC",
-                (tenant_id,),
-            )
-            rows = cur.fetchall()
-        return [self._row_to_info(r) for r in rows]
+        def op(conn):
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT * FROM {self.table} WHERE tenant_id = %s ORDER BY created_at DESC",
+                    (tenant_id,),
+                )
+                rows = cur.fetchall()
+            return [self._row_to_info(r) for r in rows]
+
+        return self._call(op)
 
     def delete(self, tenant_id: str, doc_id: str) -> Optional[DocumentInfo]:
         """删前先取回（供调用方删原文/向量），再删元数据，返回被删记录。"""
-        conn = self._load()
-        with conn.cursor() as cur:
-            cur.execute(
-                f"SELECT * FROM {self.table} WHERE tenant_id = %s AND doc_id = %s",
-                (tenant_id, doc_id),
-            )
-            row = cur.fetchone()
-            if row is None:
-                return None
-            info = self._row_to_info(row)
-            cur.execute(
-                f"DELETE FROM {self.table} WHERE tenant_id = %s AND doc_id = %s",
-                (tenant_id, doc_id),
-            )
-        conn.commit()
-        return info
+        def op(conn):
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT * FROM {self.table} WHERE tenant_id = %s AND doc_id = %s",
+                    (tenant_id, doc_id),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                info = self._row_to_info(row)
+                cur.execute(
+                    f"DELETE FROM {self.table} WHERE tenant_id = %s AND doc_id = %s",
+                    (tenant_id, doc_id),
+                )
+            conn.commit()
+            return info
+
+        return self._call(op)
 
     def find_by_hash(self, tenant_id: str, content_hash: str) -> Optional[DocumentInfo]:
         """内容判重：同租户同 SHA256 视为同一份知识，命中索引快速查。"""
-        conn = self._load()
-        with conn.cursor() as cur:
-            cur.execute(
-                f"SELECT * FROM {self.table} WHERE tenant_id = %s "
-                f"AND content_hash = %s ORDER BY created_at DESC LIMIT 1",
-                (tenant_id, content_hash),
-            )
-            row = cur.fetchone()
-        return self._row_to_info(row) if row else None
+        def op(conn):
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT * FROM {self.table} WHERE tenant_id = %s "
+                    f"AND content_hash = %s ORDER BY created_at DESC LIMIT 1",
+                    (tenant_id, content_hash),
+                )
+                row = cur.fetchone()
+            return self._row_to_info(row) if row else None
+
+        return self._call(op)
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            self._drop_conn()
 
     @staticmethod
     def _row_to_info(row) -> DocumentInfo:

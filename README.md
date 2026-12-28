@@ -43,7 +43,7 @@
 | `RATE_LIMIT_BACKEND` | `memory` | `redis` | 限流计数：多副本共享配额，避免 N 副本放大 N 倍限额 |
 | `INGEST_TASK_STORE_BACKEND` | `memory` | `redis` | 异步建库任务状态：多副本下上传落 A、轮询落 B 也读到同一任务（避免 404）；Redis 档终态带原生 TTL |
 | `LLM_TIMEOUT_SECONDS` / `LLM_MAX_RETRIES` | `30` / `2` | — | OpenAI SDK 原生超时与重试，防上游卡顿挂死 worker |
-| `TOOL_TIMEOUT_SECONDS` | `10` | — | 单工具执行超时，兜底护栏（调用方及时返回） |
+| `TOOL_TIMEOUT_SECONDS` | `10`（compose 部署默认 `60`） | — | 单工具执行超时，兜底护栏（调用方及时返回）；本地 CPU 模型首轮冷启动 embedding+rerank 约 10~16s，10s 会误超时 |
 
 **韧性与探针**（W3）：
 

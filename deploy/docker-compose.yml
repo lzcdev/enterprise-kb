@@ -2,6 +2,8 @@
 # 启动：docker-compose -f deploy/docker-compose.yml up -d
 # 说明：postgres 首次启动会自动执行 schema.sql 建表并插入初始租户（挂载 initdb.d）。
 #       API 容器通过 depends_on + healthcheck 等依赖真正就绪后才启动。
+# 端口可用环境变量覆盖，避免宿主已有 PG/Redis/Chroma/MinIO 占用默认端口：
+#   KB_BIND_ADDR / KB_PG_PORT / KB_REDIS_PORT / KB_CHROMA_PORT / KB_MINIO_PORT / KB_MINIO_CONSOLE_PORT
 version: "3.8"
 
 services:
@@ -13,7 +15,7 @@ services:
       POSTGRES_USER: kb_user
       POSTGRES_PASSWORD: ${PG_PASSWORD:-dev_password_change_me}
     ports:
-      - "5432:5432"
+      - "${KB_BIND_ADDR:-0.0.0.0}:${KB_PG_PORT:-5432}:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
       # 首次启动自动建表 + 插入初始租户；挂只读，防止容器内误改 SQL
@@ -28,7 +30,7 @@ services:
     image: redis:7-alpine
     container_name: kb-redis
     ports:
-      - "6379:6379"
+      - "${KB_BIND_ADDR:-0.0.0.0}:${KB_REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     # W3：requirepass 防止未授权访问（会话/限流计数可被任意篡改）。
@@ -46,20 +48,22 @@ services:
     image: chromadb/chroma:latest
     container_name: kb-chroma
     ports:
-      - "8000:8000"
+      # 宿主端口默认 8001：8000 留给 api，避免两者冲突
+      - "${KB_BIND_ADDR:-0.0.0.0}:${KB_CHROMA_PORT:-8001}:8000"
     volumes:
-      - chroma_data:/chroma/chroma
+      # 镜像默认数据目录是 /data（不是旧版的 /chroma/chroma）
+      - chroma_data:/data
     environment:
       - CHROMA_SERVER_AUTHN_PROVIDER=${CHROMA_AUTH_PROVIDER:-}
       - ANONYMIZED_TELEMETRY=false
 
   minio:
-    image: minio/minio:latest
+    image: ${MINIO_IMAGE:-minio/minio:latest}
     container_name: kb-minio
     command: server /data --console-address ":9001"
     ports:
-      - "9000:9000"   # S3 API
-      - "9001:9001"   # 管理控制台
+      - "${KB_BIND_ADDR:-0.0.0.0}:${KB_MINIO_PORT:-9000}:9000"   # S3 API
+      - "${KB_BIND_ADDR:-0.0.0.0}:${KB_MINIO_CONSOLE_PORT:-9001}:9001"   # 管理控制台
     volumes:
       - minio_data:/data
     environment:
@@ -95,17 +99,26 @@ services:
       # 生产在 .env 里切 minio/pg 并注入真实凭证（见 docs/PRODUCTION.md）。
       OBJECT_STORE_BACKEND: ${OBJECT_STORE_BACKEND:-local}
       DOCUMENT_STORE_BACKEND: ${DOCUMENT_STORE_BACKEND:-json}
+      # 租户配置存储：默认 memory；生产可在 .env 切 pg（PG_DSN 指向 postgres 服务）。
+      TENANT_STORE_BACKEND: ${TENANT_STORE_BACKEND:-memory}
+      PG_DSN: ${PG_DSN:-postgresql://kb_user:dev_password_change_me@postgres:5432/enterprise_kb}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_USER:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_PASSWORD:-minioadmin_change_me}
       MINIO_BUCKET: ${MINIO_BUCKET:-kb-documents}
       DOCUMENTS_PG_DSN: ${DOCUMENTS_PG_DSN:-postgresql://kb_user:dev_password_change_me@postgres:5432/enterprise_kb}
+      # 向量库走 Chroma 服务端（多副本共享）；留 CHROMA_URL 空串不可行，
+      # 单容器内嵌模式请把 VECTORSTORE_BACKEND 换 memory 或另行覆盖该变量。
+      CHROMA_URL: ${CHROMA_URL:-http://chroma:8000}
       # W3 状态外置：多副本共享会话/限流计数（TIER=local-prod 档启动自检要求 redis）。
       SESSION_STORE_BACKEND: ${SESSION_STORE_BACKEND:-redis}
       RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-redis}
       # 异步建库任务状态外置：多副本下上传落 A、轮询落 B 也读到同一任务状态。
       INGEST_TASK_STORE_BACKEND: ${INGEST_TASK_STORE_BACKEND:-redis}
       REDIS_URL: redis://:${REDIS_PASSWORD:-dev_redis_change_me}@redis:6379/0
+      # 本地 CPU 模型冷启动时，单次检索（embedding+rerank）可能超过默认 10s 工具超时。
+      # 联调实测约 10~16s；compose 部署默认放宽到 60s，仍可覆盖。
+      TOOL_TIMEOUT_SECONDS: ${TOOL_TIMEOUT_SECONDS:-60}
       # W3 熔断 + 推理分离：上游 LLM 熔断降级；embedding 可独立部署（留空回退 LLM_BASE_URL）。
       LLM_CIRCUIT_ENABLED: ${LLM_CIRCUIT_ENABLED:-true}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
@@ -118,6 +131,8 @@ services:
         condition: service_healthy      # 等 PG 真正接受连接，而非"容器已启动"
       redis:
         condition: service_healthy      # W3：等 Redis 真正可 ping，而非仅启动
+      chroma:
+        condition: service_started      # 向量走 Chroma 服务端；readiness 会探到它就绪
     healthcheck:
       # W3 双探针：readiness 探下游依赖（PG/Redis/向量库），失败则摘流量。
       test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8000/health/ready',timeout=3)\""]

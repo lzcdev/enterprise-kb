@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     VECTORSTORE_BACKEND: str = "memory"
     CHROMA_PERSIST_DIR: Path = DATA_DIR / "chroma"
     CHROMA_COLLECTION: str = "knowledge_base"
+    # Chroma 服务端地址（如 http://chroma:8000）：留空走进程内 PersistentClient
+    # （单机/原型档）；设置后走 HttpClient，多副本共享同一 Chroma 服务。
+    CHROMA_URL: str = ""
     MILVUS_URI: str = "http://localhost:19530"
     COLLECTION_NAME: str = "knowledge_base"
 
@@ -46,6 +49,10 @@ class Settings(BaseSettings):
     # backend: "pymupdf"（零依赖快速通道，默认）或 "docling"（结构感知+表格+溯源坐标）
     # 默认 pymupdf：docling 是重依赖（torch/transformers），原型档不预装。
     PARSER_BACKEND: str = "pymupdf"
+    # Docling PDF 管线默认开启 OCR（EasyOCR）。OCR 模型不在 Docling 包里，
+    # 首次解析会去 GitHub 下载；离线/受限网络直接失败，文字型 PDF 也被拖慢。
+    # 默认关闭：文字层 PDF 直接用内嵌文本 + 版面/表格模型即可；扫描件再显式打开并预置权重。
+    DOCLING_OCR_ENABLED: bool = False
 
     # ===== Embedding 配置 =====
     # backend:

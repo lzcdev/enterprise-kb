@@ -20,9 +20,12 @@
 - 加行级权限/审计日志。
 """
 import json
-from typing import Optional
+import threading
+from typing import Callable, Optional, TypeVar
 
 from app.tenancy.registry import TenantConfig
+
+T = TypeVar("T")
 
 
 class PGTenantStore:
@@ -31,18 +34,56 @@ class PGTenantStore:
     def __init__(self, dsn: str = "postgresql://kb_user:dev_password_change_me@localhost:5432/enterprise_kb"):
         self.dsn = dsn
         self._conn = None
+        self._lock = threading.RLock()
+
+    def _connect(self):
+        try:
+            import psycopg2
+        except ImportError as exc:
+            raise RuntimeError(
+                "PG 租户存储需要 psycopg2-binary：pip install psycopg2-binary，"
+                "并先用 deploy/docker-compose.yml 起 postgres 容器。"
+            ) from exc
+        return psycopg2.connect(self.dsn)
 
     def _load(self):
         if self._conn is None:
-            try:
-                import psycopg2
-            except ImportError as exc:
-                raise RuntimeError(
-                    "PG 租户存储需要 psycopg2-binary：pip install psycopg2-binary，"
-                    "并先用 deploy/docker-compose.yml 起 postgres 容器。"
-                ) from exc
-            self._conn = psycopg2.connect(self.dsn)
+            self._conn = self._connect()
         return self._conn
+
+    @staticmethod
+    def _is_disconnect(exc: Exception) -> bool:
+        try:
+            import psycopg2
+        except ImportError:
+            return False
+        return isinstance(exc, (psycopg2.OperationalError, psycopg2.InterfaceError))
+
+    def _drop_conn(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _call(self, fn: Callable[[object], T]) -> T:
+        """串行访问 + 断线自动重连重试一次（PG 重启后长连接会失效）。"""
+        with self._lock:
+            for attempt in (0, 1):
+                conn = self._load()
+                try:
+                    return fn(conn)
+                except Exception as exc:
+                    if attempt == 0 and self._is_disconnect(exc):
+                        self._drop_conn()
+                        continue
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        self._drop_conn()
+                    raise
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def init_schema(self) -> None:
         """建表（生产用迁移工具 Alembic，这里 demo 直接建）。"""
@@ -58,10 +99,12 @@ class PGTenantStore:
             doc_overrides JSONB NOT NULL DEFAULT '{}'
         );
         """
-        conn = self._load()
-        with conn.cursor() as cur:
-            cur.execute(sql)
-        conn.commit()
+        def op(conn):
+            with conn.cursor() as cur:
+                cur.execute(sql)
+            conn.commit()
+
+        self._call(op)
 
     def upsert(self, cfg: TenantConfig) -> None:
         """插入或更新租户配置（ON CONFLICT 幂等，重试安全）。"""
@@ -77,25 +120,27 @@ class PGTenantStore:
             type_overrides = EXCLUDED.type_overrides,
             doc_overrides = EXCLUDED.doc_overrides;
         """
-        conn = self._load()
-        with conn.cursor() as cur:
-            # JSONB 写入必须用 psycopg2.extras.Json 显式包装，原因有两个：
-            #   1. list 会被 psycopg2 默认适配成 PG 的 text[] 数组，与 jsonb 列类型不匹配
-            #      （实测报错：column is of type jsonb but expression is of type text[]）。
-            #   2. Json() 会正确序列化嵌套 dict/list，并保证读回是 JSONB 对象而非转义字符串。
-            # None 保持 SQL NULL：allowed_source_types=NULL 表示"不限制类型"。
-            from psycopg2.extras import Json
+        def op(conn):
+            with conn.cursor() as cur:
+                # JSONB 写入必须用 psycopg2.extras.Json 显式包装，原因有两个：
+                #   1. list 会被 psycopg2 默认适配成 PG 的 text[] 数组，与 jsonb 列类型不匹配
+                #      （实测报错：column is of type jsonb but expression is of type text[]）。
+                #   2. Json() 会正确序列化嵌套 dict/list，并保证读回是 JSONB 对象而非转义字符串。
+                # None 保持 SQL NULL：allowed_source_types=NULL 表示"不限制类型"。
+                from psycopg2.extras import Json
 
-            def j(value):
-                return Json(value) if value is not None else None
+                def j(value):
+                    return Json(value) if value is not None else None
 
-            cur.execute(sql, (
-                cfg.tenant_id, cfg.name, cfg.status,
-                j(cfg.allowed_source_types),
-                cfg.max_documents,
-                j(cfg.overrides), j(cfg.type_overrides), j(cfg.doc_overrides),
-            ))
-        conn.commit()
+                cur.execute(sql, (
+                    cfg.tenant_id, cfg.name, cfg.status,
+                    j(cfg.allowed_source_types),
+                    cfg.max_documents,
+                    j(cfg.overrides), j(cfg.type_overrides), j(cfg.doc_overrides),
+                ))
+            conn.commit()
+
+        self._call(op)
 
     def close(self) -> None:
         """关闭数据库连接。
@@ -103,26 +148,29 @@ class PGTenantStore:
         为什么要有显式 close？进程退出时 OS 会回收连接，但测试里要删库、
         应用里要优雅停机——连接不关会导致 "database is being accessed by other users"。
         """
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            self._drop_conn()
 
     def get(self, tenant_id: str) -> Optional[TenantConfig]:
         """按 id 取租户配置。"""
-        conn = self._load()
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM tenants WHERE tenant_id = %s", (tenant_id,))
-            row = cur.fetchone()
-        if not row:
-            return None
-        return self._row_to_config(row)
+        def op(conn):
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM tenants WHERE tenant_id = %s", (tenant_id,))
+                row = cur.fetchone()
+            if not row:
+                return None
+            return self._row_to_config(row)
+
+        return self._call(op)
 
     def list_all(self) -> list[TenantConfig]:
-        conn = self._load()
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM tenants ORDER BY tenant_id")
-            rows = cur.fetchall()
-        return [self._row_to_config(r) for r in rows]
+        def op(conn):
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM tenants ORDER BY tenant_id")
+                rows = cur.fetchall()
+            return [self._row_to_config(r) for r in rows]
+
+        return self._call(op)
 
     @staticmethod
     def _as_object(value):

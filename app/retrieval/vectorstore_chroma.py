@@ -3,18 +3,44 @@
 namespace 用 Chroma 的 collection 实现：不同 embedding 版本的索引是不同 collection，
 蓝绿迁移时建新 collection、验证、切流、删旧 collection，全程可回滚。
 
+两种连接模式：
+- 单机/原型：未配置 CHROMA_URL 时用 PersistentClient 读本地目录（单进程持锁）；
+- 多副本：配置 CHROMA_URL 后走 HttpClient 连 Chroma 服务端（compose 的 chroma 服务），
+  多副本共享同一份索引，不依赖共享文件系统。
+
 优雅降级：没装 chromadb 时导入不报错，调用才提示。
 """
 from typing import Optional
+from urllib.parse import urlsplit
 
 from app.interfaces import VectorStore, VectorRecord, ScoredChunk
+
+
+def _where(filters: dict) -> dict:
+    """Chroma 的 where 只接受一个操作符：多 key 等值条件必须包成 $and。
+
+    直接传 {"tenant_id": ..., "doc_id": ...} 会报
+    "Expected where to have exactly one operator"，删除文档时 500。
+    """
+    if len(filters) == 1:
+        return dict(filters)
+    return {"$and": [{key: value} for key, value in filters.items()]}
+
+
+def _http_client(chromadb, url: str):
+    """按 CHROMA_URL 构造 HttpClient（兼容 http/https 与缺省端口）。"""
+    parsed = urlsplit(url if "://" in url else f"http://{url}")
+    host = parsed.hostname or "localhost"
+    port = parsed.port or (443 if parsed.scheme == "https" else 8000)
+    return chromadb.HttpClient(host=host, port=port, ssl=parsed.scheme == "https")
 
 
 class ChromaStore:
     name = "chroma"
 
-    def __init__(self, persist_dir: str = "data/chroma"):
+    def __init__(self, persist_dir: str = "data/chroma", url: str = ""):
         self.persist_dir = persist_dir
+        self.url = url
         self._client = None
 
     def _load(self):
@@ -26,8 +52,15 @@ class ChromaStore:
                     "Chroma 需要 chromadb：pip install chromadb。"
                     "原型档可改 VECTORSTORE_BACKEND=memory 无需依赖跑通链路。"
                 ) from exc
-            self._client = chromadb.PersistentClient(path=self.persist_dir)
+            if self.url:
+                self._client = _http_client(chromadb, self.url)
+            else:
+                self._client = chromadb.PersistentClient(path=self.persist_dir)
         return self._client
+
+    def ping(self) -> None:
+        """轻量连通性检查：列出 collection 验证客户端与存储可达（readiness 探针用）。"""
+        self._load().list_collections()
 
     def create_namespace(self, namespace: str, dimension: int) -> None:
         _ = dimension  # Chroma 自动推断维度，无需预声明
@@ -56,7 +89,7 @@ class ChromaStore:
         # Chroma 的 where 过滤用 {key: value} 精确匹配，正好做 tenant_id 隔离
         kwargs = {"query_embeddings": [query_vector], "n_results": top_k}
         if filters:
-            kwargs["where"] = filters
+            kwargs["where"] = _where(filters)
         raw = collection.query(**kwargs)
         if not raw["ids"] or not raw["ids"][0]:
             return []
@@ -90,7 +123,7 @@ class ChromaStore:
         if not filters:
             raise ValueError("delete_by_metadata 拒绝空 filters（会清空整个 namespace）")
         collection = self._load().get_collection(name=namespace)
-        ids = collection.get(where=filters, include=[])["ids"]
+        ids = collection.get(where=_where(filters), include=[])["ids"]
         if ids:
             collection.delete(ids=ids)
         return len(ids)

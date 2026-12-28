@@ -115,9 +115,11 @@ def check_vectorstore() -> tuple[bool, str]:
 
     def _ping():
         if backend == "chroma":
-            import chromadb
-            client = chromadb.PersistentClient(path=str(settings.CHROMA_PERSIST_DIR))
-            client.list_collections()  # 轻量本地调用，验证目录可读写
+            # 与业务侧同一构造路径：配置了 CHROMA_URL 走服务端 HttpClient，
+            # 未配置回退本地 PersistentClient。
+            from app.retrieval.vectorstore_chroma import ChromaStore
+            ChromaStore(persist_dir=str(settings.CHROMA_PERSIST_DIR),
+                        url=settings.CHROMA_URL).ping()
         elif backend == "milvus":
             from pymilvus import connections, utility
             connections.connect(alias="__health__", uri=settings.MILVUS_URI, timeout=2)
@@ -127,6 +129,27 @@ def check_vectorstore() -> tuple[bool, str]:
                 connections.disconnect(alias="__health__")
         else:
             raise RuntimeError(f"未知 VECTORSTORE_BACKEND: {backend}")
+    return _probe(2, _ping)
+
+
+def check_object_store() -> tuple[bool, str]:
+    """原文对象存储连通性：local 档跳过；minio 档验证服务与桶可达。"""
+    backend = settings.OBJECT_STORE_BACKEND
+    if backend == "local":
+        return True, ""
+
+    def _ping():
+        if backend != "minio":
+            raise RuntimeError(f"未知 OBJECT_STORE_BACKEND: {backend}")
+        from minio import Minio
+        client = Minio(
+            settings.MINIO_ENDPOINT,
+            access_key=settings.MINIO_ACCESS_KEY,
+            secret_key=settings.MINIO_SECRET_KEY,
+            secure=settings.MINIO_SECURE,
+        )
+        if not client.bucket_exists(settings.MINIO_BUCKET):
+            raise RuntimeError(f"bucket {settings.MINIO_BUCKET!r} 不存在")
     return _probe(2, _ping)
 
 
@@ -142,6 +165,7 @@ def check_readiness() -> tuple[bool, list[dict[str, Any]]]:
     for component, probe in (
         ("redis", check_redis),
         ("vectorstore", check_vectorstore),
+        ("object_store", check_object_store),
     ):
         ok, err = probe()
         checks.append({"component": component, "ok": ok, "error": err})

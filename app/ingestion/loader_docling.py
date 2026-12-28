@@ -14,6 +14,7 @@ Docling 依赖 torch，体积大、安装慢。原型阶段不该被它拖住。
 """
 from pathlib import Path
 
+from app.config import settings
 from app.interfaces import Parser, ParsedSection
 
 
@@ -31,14 +32,13 @@ class DoclingParser:
             )] if text.strip() else []
 
         try:
-            from docling.document_converter import DocumentConverter
+            converter = self._build_converter()
         except ImportError as e:
             raise RuntimeError(
                 "Docling 未安装。请先 `pip install docling==2.37.0`，"
                 "或把 PARSER_BACKEND 改为 pymupdf 走快速通道。"
             ) from e
 
-        converter = DocumentConverter()
         result = converter.convert(path)
         doc = result.document
 
@@ -64,12 +64,34 @@ class DoclingParser:
         return sections
 
     @staticmethod
+    def _build_converter():
+        """构造转换器：PDF 关闭/打开 OCR 由配置决定，版面与表格模型保持不变。"""
+        from docling.datamodel.base_models import InputFormat
+        from docling.datamodel.pipeline_options import PdfPipelineOptions
+        from docling.document_converter import DocumentConverter, PdfFormatOption
+
+        opts = PdfPipelineOptions()
+        opts.do_ocr = settings.DOCLING_OCR_ENABLED
+        return DocumentConverter(format_options={
+            InputFormat.PDF: PdfFormatOption(pipeline_options=opts),
+        })
+
+    @staticmethod
     def _page_of(element) -> int | None:
-        """从 Docling 元素的 provenance 里取页码，取不到返回 None。"""
+        """从 Docling 元素的 provenance 里取页码，取不到返回 None。
+
+        docling 元素的字段名是 prov（列表，多段来源），旧版本/别名是 provenance；
+        同时兼容单对象，否则页码永远丢，所有浏览器溯源都退化成第 -1 页。
+        """
         try:
-            prov = element.provenance
-            if prov and getattr(prov, "page_no", None):
-                return int(prov.page_no)
+            prov = getattr(element, "prov", None)
+            if prov is None:
+                prov = getattr(element, "provenance", None)
+            candidates = prov if isinstance(prov, (list, tuple)) else [prov]
+            for item in candidates:
+                page_no = getattr(item, "page_no", None)
+                if page_no:
+                    return int(page_no)
         except (AttributeError, TypeError, ValueError):
             pass
         return None
