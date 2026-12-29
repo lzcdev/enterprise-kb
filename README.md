@@ -9,7 +9,7 @@
 - **[docs/ROLLOUT.md](docs/ROLLOUT.md)** — 生产级改造执行手册：五波次串行步骤、每步验收命令、资源需求总表
 - **[docs/DEPLOY_GUIDE.md](docs/DEPLOY_GUIDE.md)** — 部署入门：五种部署方式对比、访问链路、PaaS 与云主机+Docker 上线路线
 - **[docs/EVAL.md](docs/EVAL.md)** — 评测集与回归门禁：指标设计、真模型评测与防退化机制
-- **[docs/FRONTEND.md](docs/FRONTEND.md)** — Vue3 管理后台：页面功能、SSE 流式解析、JWT 边界、前后端联调与部署
+- **[docs/FRONTEND.md](docs/FRONTEND.md)** — Vue 管理后台：页面功能、SSE 流式解析、JWT 边界、前后端联调与部署
 - **[docs/AGENT.md](docs/AGENT.md)** — Agent 层：Function Calling、ReAct 循环、护栏、会话记忆
 - **[docs/RELEASE.md](docs/RELEASE.md)** — CI/CD 与灰度蓝绿：流水线卡点、五步切流、护栏、workflow 配置与边界限制
 - **[docs/DATA_VISUALIZATION.md](docs/DATA_VISUALIZATION.md)** — 数据流可视化：中间产物落库位置与查看方式
@@ -80,7 +80,7 @@
 > 内存档会话带 TTL（`SESSION_TTL_SECONDS`）与容量上限，防止被遗弃的 session_id 泄漏内存。
 > Redis 包延迟导入：prototype/CI 档零依赖；选 redis 后端才需 `pip install redis`。
 
-## 完成进度（截至 2026-12-20，W3 已合并）
+## 完成进度（截至 2026-12-28，PR #16 已合并）
 
 - [x] 任务 1 项目骨架：配置（pydantic-settings）、数据契约（pydantic）、抽象接口（Protocol）、组件工厂
 - [x] 任务 2 文档解析与切分：PyMuPDF/Docling 双解析器、递归字符切分 + 标题上下文、多格式测试数据
@@ -96,18 +96,23 @@
 - [x] W2 检索与生成质量（PR #11）：hybrid 默认化、中文分词、query rewrite、small-to-big、结果缓存、prompt 版本化
 - [x] W3 多副本与高可用（PR #12）：Redis 共享会话/限流、`/health/live` + `/health/ready` 双探针、LLM 熔断降级、embedding 端点解耦
 - [x] P0 生产可运行性补齐（PR #14 / #15）：生产后端依赖清单进镜像、readiness 按启用后端探测对应 DSN、异步建库任务状态可切 Redis 多副本共享
+- [x] 真实后端接线与多副本修复（PR #16）：Chroma 支持服务端 HttpClient、MinIO 接入文档服务与 readiness 探针、PG 存储断线重连、建库失败清理孤儿对象、检索缓存引入代次失效
 - [x] CI/CD 与灰度蓝绿：GitHub Actions 四道卡点 + 分支保护门禁（已实测拦截）、状态机切流与秒级回滚。见 [docs/RELEASE.md](docs/RELEASE.md)
 - [x] 真语义模型蓝绿迁移：哈希 0.50 → Qwen3 0.75（+0.25），15 项测试固化模型-索引联动。见 [docs/ROLLOUT.md](docs/ROLLOUT.md)
-- [x] Vue3 管理后台 + Agent 工作台（PR #4/#5）：登录/文档管理/流式问答/租户配置/效果看板，Function Calling 双实现 + ReAct + 会话记忆
+- [x] Vue 管理后台 + Agent 工作台（PR #4/#5）：登录/文档管理/流式问答/租户配置/效果看板，Function Calling 双实现 + ReAct + 会话记忆
 - [x] RAGAS 评测门禁：50 题真模型评测 0.98/0.94/0.72/0.86，回归门禁不退化。见 [docs/EVAL.md](docs/EVAL.md)
 
 ## 快速开始
 
 ```bash
+# 环境准备（Python 3.13）：原型档只需要轻量依赖
+python -m venv .venv
+.venv/bin/pip install -r requirements-ci.txt
+
 # ★ 一键本地验证：7 层全链路（配置/解析/检索/生成/API/评测门禁/测试）
 .venv/bin/python scripts/verify_local.py
 
-# 全量单元测试（252 passed / 5 skipped）
+# 全量单元测试（266 passed / 5 skipped）
 .venv/bin/python -m pytest -q
 
 # 前端控制台：后端 + Vite 双终端启动（详见 docs/FRONTEND.md）
@@ -204,7 +209,7 @@ docs/                 架构设计 + 生产改造 + 部署 + 评测 + 发布 + �
 .github/workflows/    CI 质量门 + CD 部署与灰度发布
 deploy/               docker-compose + schema.sql
 data/eval/            评测集 golden.json + 基线 baseline.json + 报告
-tests/                34 个测试文件，252 passed / 5 skipped
+tests/                35 个测试文件，266 passed / 5 skipped
 ```
 
 ## 架构特性
