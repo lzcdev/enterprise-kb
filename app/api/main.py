@@ -32,7 +32,16 @@ from app.services.ingest_tasks import IngestPipeline
 from app.observability.tracing import get_trace_id, log_event, new_trace_id
 from app.rag_service import RAGService
 from app.security.auth import TokenError, TokenPayload, issue_token, verify_token
-from app.security.ratelimit import get_limiter
+from app.security.passwords import PasswordPolicyError
+from app.security.ratelimit import get_limiter, get_login_limiter
+from app.security.users import (
+    InvalidCredentialsError,
+    LastAdminError,
+    UserError,
+    UserExistsError,
+    UserNotFoundError,
+    get_user_service,
+)
 from app.security.validation import ValidationError, validate_question
 from app.tenancy.registry import (
     QuotaExceededError, SourceTypeNotAllowedError,
@@ -200,10 +209,28 @@ def get_current_tenant(authorization: Optional[str] = Header(None)) -> TokenPayl
                             headers={"WWW-Authenticate": "Bearer"})
     token = authorization[len("Bearer "):].strip()
     try:
-        return verify_token(token)
+        payload = verify_token(token)
     except TokenError as exc:
         raise HTTPException(status_code=401, detail=str(exc),
                             headers={"WWW-Authenticate": "Bearer"}) from exc
+
+    # 账号密码登录签发的 token 带 sub：每次请求回查账号表，确认账号仍 active
+    # 且 token_version 未变（改密/重置密码/停用后旧 token 立即失效），并以库里的
+    # tenant_id/role 为准（管理员改角色也立即生效）。演示/历史 token 没有 sub，保持原样。
+    if payload.username:
+        user = get_user_service().get(payload.username)
+        if (user is None or user.status != "active"
+                or user.token_version != payload.token_version):
+            raise HTTPException(
+                status_code=401,
+                detail="账号状态已变更，请重新登录",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return TokenPayload(
+            tenant_id=user.tenant_id, exp=payload.exp, role=user.role,
+            username=user.username, token_version=user.token_version,
+        )
+    return payload
 
 
 def require_admin(identity: TokenPayload = Depends(get_current_tenant)) -> TokenPayload:
@@ -246,6 +273,174 @@ def create_demo_token(req: TokenRequest):
     token = issue_token(req.tenant_id, role=req.role)
     log_event("demo_token_issued", tenant_id=req.tenant_id, role=req.role)
     return {"access_token": token, "token_type": "bearer", "tenant_id": req.tenant_id}
+
+
+# ===== 账号密码登录（真实身份体系的起点）=====
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class ChangePasswordRequest(BaseModel):
+    old_password: str
+    new_password: str
+
+
+class CreateUserRequest(BaseModel):
+    username: str
+    password: str
+    tenant_id: str = "default"
+    role: str = "user"
+
+
+class UpdateUserRequest(BaseModel):
+    role: Optional[str] = None
+    status: Optional[str] = None
+
+
+class ResetPasswordRequest(BaseModel):
+    new_password: str
+
+
+def _client_ip(request: Request) -> str:
+    """取直连对端 IP。不信任 X-Forwarded-For（可伪造），部署在反代后应让反代重写。"""
+    return request.client.host if request.client else "unknown"
+
+
+@app.post("/auth/login")
+def login(req: LoginRequest, request: Request):
+    """账号密码登录：校验通过后签发带账号身份的 JWT。
+
+    做对了几件事：
+    - 用户名/密码错误统一返回 401 同一文案，不泄露"账号是否存在"；
+    - 按 IP + 用户名限流，挡住最简单的撞库/爆破（多副本走 Redis）；
+    - token 里的 tenant_id/role 来自账号记录，客户端无法自报；
+    - 账号被停用或租户被禁用时拒绝登录（租户禁用的异常由全局 handler 映射）。
+    """
+    raw_name = (req.username or "").strip().lower()
+    ip = _client_ip(request)
+    if not get_login_limiter().allow(f"{ip}:{raw_name}"):
+        log_event("login_rate_limited", username=raw_name, ip=ip)
+        raise HTTPException(status_code=429, detail="登录尝试过于频繁，请稍后再试")
+    try:
+        user = get_user_service().authenticate(req.username, req.password)
+    except InvalidCredentialsError as exc:
+        log_event("login_failed", username=raw_name, ip=ip)
+        raise HTTPException(
+            status_code=401, detail="用户名或密码错误",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    _service.registry.require_active(user.tenant_id)
+    token = issue_token(
+        user.tenant_id, role=user.role, username=user.username,
+        token_version=user.token_version,
+    )
+    log_event("login_success", username=user.username,
+              tenant_id=user.tenant_id, role=user.role)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": settings.ACCESS_TOKEN_TTL_SECONDS,
+        "username": user.username,
+        "tenant_id": user.tenant_id,
+        "role": user.role,
+    }
+
+
+@app.get("/auth/me")
+def auth_me(identity: TokenPayload = Depends(get_current_tenant)):
+    """当前登录身份（前端刷新页面后可据此校验 token 是否仍有效）。"""
+    return {
+        "username": identity.username,
+        "tenant_id": identity.tenant_id,
+        "role": identity.role,
+        "exp": identity.exp,
+    }
+
+
+@app.post("/auth/change-password")
+def change_password(req: ChangePasswordRequest,
+                    identity: TokenPayload = Depends(get_current_tenant)):
+    """自助改密：校验原密码 → 写新哈希 → token_version+1 使旧 token 失效。
+
+    返回新 token，前端替换后当前会话可无缝继续，不需要重新登录。
+    """
+    if not identity.username:
+        raise HTTPException(status_code=400, detail="当前 token 未绑定账号，无法修改密码")
+    try:
+        user = get_user_service().change_password(
+            identity.username, req.old_password, req.new_password)
+    except InvalidCredentialsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    token = issue_token(
+        user.tenant_id, role=user.role, username=user.username,
+        token_version=user.token_version,
+    )
+    return {
+        "ok": True,
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": settings.ACCESS_TOKEN_TTL_SECONDS,
+    }
+
+
+# ===== 账号管理（管理员）=====
+@app.get("/users")
+def list_users(tenant_id: Optional[str] = None,
+               identity: TokenPayload = Depends(require_admin)):
+    """列出账号（不含密码哈希）。可按 tenant_id 过滤。"""
+    return {"users": [u.public_dict()
+                      for u in get_user_service().list_users(tenant_id)]}
+
+
+@app.post("/users", status_code=201)
+def create_user(req: CreateUserRequest,
+                identity: TokenPayload = Depends(require_admin)):
+    """管理员创建账号。租户不存在由全局 handler 映射 404。"""
+    try:
+        user = get_user_service().create_user(
+            req.username, req.password, tenant_id=req.tenant_id, role=req.role)
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except UserExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return user.public_dict()
+
+
+@app.patch("/users/{username}")
+def update_user(username: str, req: UpdateUserRequest,
+                identity: TokenPayload = Depends(require_admin)):
+    """修改账号角色/状态（停用立即生效：旧 token 下一次请求即 401）。"""
+    try:
+        user = get_user_service().update_user(
+            username, role=req.role, status=req.status,
+            actor_username=identity.username,
+        )
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (UserError, LastAdminError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return user.public_dict()
+
+
+@app.post("/users/{username}/reset-password")
+def reset_password(username: str, req: ResetPasswordRequest,
+                   identity: TokenPayload = Depends(require_admin)):
+    """管理员重置密码：旧 token 全部失效，返回不含新密码的确认。"""
+    try:
+        user = get_user_service().reset_password(username, req.new_password)
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "username": user.username}
 
 
 @app.get("/health")

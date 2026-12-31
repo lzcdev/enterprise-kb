@@ -120,6 +120,22 @@ class Settings(BaseSettings):
     DEMO_TOKEN_ISSUER: bool | None = None
     # JWT 签名密钥：prototype 档允许默认密钥；生产档 validate_runtime 会强制拒绝。
     JWT_SECRET: str = JWT_DEFAULT_SECRET
+    # access token 有效期（秒）：生产建议缩短并配合 refresh token（尚未实现）
+    ACCESS_TOKEN_TTL_SECONDS: int = 3600
+
+    # ===== 账号体系（用户名密码登录）=====
+    # backend: "memory"（默认，零依赖，prototype 档预置演示账号）
+    #          "pg"（PostgreSQL，生产档要求；不预置默认密码，用 scripts/create_user.py 建管理员）
+    USER_STORE_BACKEND: str = "memory"
+    # 账号库 DSN：留空回退 PG_DSN（与租户库同实例）；
+    # 生产档若与租户库分库，可单独指定 USERS_PG_DSN。
+    USERS_PG_DSN: str = ""
+    # PBKDF2-HMAC-SHA256 迭代次数：OWASP 2023 建议 600,000；
+    # 测试可调低加速，哈希串内自带迭代数，不影响历史哈希校验。
+    PASSWORD_HASH_ITERATIONS: int = 600_000
+    # 登录失败限流（按 IP + 用户名，窗口内最多尝试次数）：防暴力破解
+    LOGIN_MAX_ATTEMPTS: int = 10
+    LOGIN_WINDOW_SECONDS: int = 60
     # ===== 发布/切流配置 =====
     # 生产由配置中心（Nacos/Apollo）下发 ACTIVE_NAMESPACE 或写 data/release/state.json；
     # 显式设置此值优先级最高，可用于紧急人工覆盖。
@@ -228,6 +244,8 @@ TIER_BACKEND_EXPECTATIONS: dict[str, dict[str, str]] = {
         "RATE_LIMIT_BACKEND": "redis",
         # 异步建库任务状态同样外置：上传与轮询可能落不同副本。
         "INGEST_TASK_STORE_BACKEND": "redis",
+        # 账号表必须落库：内存账号表在多副本间不一致，且 prototype 档会预置演示口令。
+        "USER_STORE_BACKEND": "pg",
     },
     "enterprise": {
         "PARSER_BACKEND": "docling",
@@ -239,6 +257,7 @@ TIER_BACKEND_EXPECTATIONS: dict[str, dict[str, str]] = {
         "SESSION_STORE_BACKEND": "redis",
         "RATE_LIMIT_BACKEND": "redis",
         "INGEST_TASK_STORE_BACKEND": "redis",
+        "USER_STORE_BACKEND": "pg",
     },
 }
 
@@ -255,6 +274,7 @@ BACKEND_DEPENDENCIES: dict[str, dict[str, str | None]] = {
     "INGEST_TASK_STORE_BACKEND": {"memory": None, "redis": "redis"},
     "OBJECT_STORE_BACKEND": {"local": None, "minio": "minio"},
     "DOCUMENT_STORE_BACKEND": {"json": None, "memory": None, "pg": "psycopg2"},
+    "USER_STORE_BACKEND": {"memory": None, "pg": "psycopg2"},
     # jieba 是可选增强：配了 jieba 没装包会启动自检提示，运行时仍回退 char 不崩。
     "BM25_TOKENIZER": {"char": None, "jieba": "jieba"},
 }

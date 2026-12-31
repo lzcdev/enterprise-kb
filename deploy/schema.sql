@@ -32,6 +32,21 @@ INSERT INTO tenants (tenant_id, name, status, allowed_source_types, max_document
     ('startup', '初创公司', 'active', '["pdf", "md", "txt"]', 50, '{}', '{}', '{}')
 ON CONFLICT (tenant_id) DO NOTHING;
 
+-- 账号表（USER_STORE_BACKEND=pg 时使用）：用户名密码登录。
+-- 密码只存 PBKDF2 哈希；token_version 在改密/重置密码时 +1，让旧 JWT 立即失效。
+-- 不预置任何账号：首次部署用 scripts/create_user.py 创建管理员。
+CREATE TABLE IF NOT EXISTS users (
+    username       TEXT PRIMARY KEY,
+    tenant_id      TEXT NOT NULL,
+    password_hash  TEXT NOT NULL,
+    role           TEXT NOT NULL DEFAULT 'user',      -- user / admin
+    status         TEXT NOT NULL DEFAULT 'active',    -- active / disabled
+    token_version  INTEGER NOT NULL DEFAULT 0,
+    created_at     DOUBLE PRECISION NOT NULL DEFAULT 0,
+    updated_at     DOUBLE PRECISION NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id);
+
 -- 文档元数据（DOCUMENT_STORE_BACKEND=pg 时使用）。
 -- 与原文(MinIO)、向量(Milvus)分离：关系库只管元数据 + 建库状态，各司其职。
 -- (tenant_id, doc_id) 主键保证同一文档不重复；(tenant_id, content_hash) 索引支撑内容判重。

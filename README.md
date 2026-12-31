@@ -54,6 +54,17 @@
 | `EMBEDDING_BASE_URL` | 空 | URL | embedding 独立部署端点；留空回退 `LLM_BASE_URL`（单端点部署兼容） |
 | 探针端点 | — | — | `/health/live` 进程存活（挂了才重启）、`/health/ready` 按启用后端探测对应 DSN/依赖（PG 区分租户库 `PG_DSN` 与文档库 `DOCUMENTS_PG_DSN`；失败 503 摘流量，不重启）；原 `/health` 保留兼容 |
 
+**账号与访问控制**（用户名密码登录）：
+
+| 配置项 | 默认 | 可选 | 说明 |
+|---|---|---|---|
+| `USER_STORE_BACKEND` | `memory` | `pg` | 账号存储：memory 仅 prototype（内置演示账号）；local-prod / enterprise 启动自检要求 `pg`（PostgreSQL `users` 表，不预置默认口令） |
+| `USERS_PG_DSN` | 空 | DSN | 账号库连接串；留空回退 `PG_DSN` |
+| `ACCESS_TOKEN_TTL_SECONDS` | `3600` | — | access token 有效期；改密/重置密码/停用账号会让旧 token 立即失效（token_version + 实时状态校验） |
+| `LOGIN_MAX_ATTEMPTS` / `LOGIN_WINDOW_SECONDS` | `10` / `60` | — | 登录失败限流（按 IP + 用户名分桶，生产走 Redis 共享） |
+
+> 账号密码之外的 SSO/OIDC、MFA、refresh token、找回密码尚未实现；首次部署创建管理员见 `scripts/create_user.py`。prototype 档的演示口令仅用于本地体验，生产档自检禁止内存账号存储。
+
 **检索模式**（与档位独立组合）：
 
 | 配置项 | 默认 | 可选 | 说明 |
@@ -80,7 +91,7 @@
 > 内存档会话带 TTL（`SESSION_TTL_SECONDS`）与容量上限，防止被遗弃的 session_id 泄漏内存。
 > Redis 包延迟导入：prototype/CI 档零依赖；选 redis 后端才需 `pip install redis`。
 
-## 完成进度（截至 2026-12-28，PR #16 已合并）
+## 完成进度（截至 2026-12-31，账号密码体系已补）
 
 - [x] 任务 1 项目骨架：配置（pydantic-settings）、数据契约（pydantic）、抽象接口（Protocol）、组件工厂
 - [x] 任务 2 文档解析与切分：PyMuPDF/Docling 双解析器、递归字符切分 + 标题上下文、多格式测试数据
@@ -97,6 +108,7 @@
 - [x] W3 多副本与高可用（PR #12）：Redis 共享会话/限流、`/health/live` + `/health/ready` 双探针、LLM 熔断降级、embedding 端点解耦
 - [x] P0 生产可运行性补齐（PR #14 / #15）：生产后端依赖清单进镜像、readiness 按启用后端探测对应 DSN、异步建库任务状态可切 Redis 多副本共享
 - [x] 真实后端接线与多副本修复（PR #16）：Chroma 支持服务端 HttpClient、MinIO 接入文档服务与 readiness 探针、PG 存储断线重连、建库失败清理孤儿对象、检索缓存引入代次失效
+- [x] 账号密码身份体系：UserStore（memory / PG）、PBKDF2-HMAC-SHA256 加盐哈希、`/auth/login`、`/auth/me`、自助改密、管理员 `/users` 账号管理（停用/角色/重置密码）、登录失败限流与账号管理控制台；停用/改密后旧 token 立即失效
 - [x] CI/CD 与灰度蓝绿：GitHub Actions 四道卡点 + 分支保护门禁（已实测拦截）、状态机切流与秒级回滚。见 [docs/RELEASE.md](docs/RELEASE.md)
 - [x] 真语义模型蓝绿迁移：哈希 0.50 → Qwen3 0.75（+0.25），15 项测试固化模型-索引联动。见 [docs/ROLLOUT.md](docs/ROLLOUT.md)
 - [x] Vue 管理后台 + Agent 工作台（PR #4/#5）：登录/文档管理/流式问答/租户配置/效果看板，Function Calling 双实现 + ReAct + 会话记忆
@@ -112,10 +124,14 @@ python -m venv .venv
 # ★ 一键本地验证：7 层全链路（配置/解析/检索/生成/API/评测门禁/测试）
 .venv/bin/python scripts/verify_local.py
 
-# 全量单元测试（266 passed / 5 skipped）
+# 全量单元测试（284 passed / 6 skipped）
 .venv/bin/python -m pytest -q
 
 # 前端控制台：后端 + Vite 双终端启动（详见 docs/FRONTEND.md）
+# 登录演示账号（prototype 档内置，密码均为 admin123）：
+#   admin（default / 管理员）· law_admin（law_firm / 管理员）· startup_user（startup / 普通用户）
+# 生产档（USER_STORE_BACKEND=pg）不预置口令，首次部署创建管理员：
+#   .venv/bin/python scripts/create_user.py --username admin --role admin --tenant default
 .venv/bin/python -m uvicorn app.api.main:app
 cd frontend && npm install && npm run dev   # http://127.0.0.1:5173
 
@@ -209,7 +225,7 @@ docs/                 架构设计 + 生产改造 + 部署 + 评测 + 发布 + �
 .github/workflows/    CI 质量门 + CD 部署与灰度发布
 deploy/               docker-compose + schema.sql
 data/eval/            评测集 golden.json + 基线 baseline.json + 报告
-tests/                35 个测试文件，266 passed / 5 skipped
+tests/                37 个测试文件，284 passed / 6 skipped
 ```
 
 ## 架构特性
@@ -220,3 +236,4 @@ tests/                35 个测试文件，266 passed / 5 skipped
 4. **多租户**：四层配置覆盖链（只存差异）+ 身份闸门 + 数据隔离，支持几万租户。
 5. **平滑升级**：namespace 编码模型版本 + metadata 版本标记，蓝绿迁移可回滚。
 6. **多模态**：可拔插视频切分策略，时间戳贯穿契约，支持跳转播放溯源。
+7. **账号与权限**：用户名密码登录（PBKDF2 加盐哈希、登录失败限流、停用/改密后旧 token 立即失效），`user` / `admin` 角色隔离，账号表可切 PostgreSQL。

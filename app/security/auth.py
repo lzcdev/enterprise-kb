@@ -27,6 +27,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
+from typing import Optional
 
 from app.config import JWT_DEFAULT_SECRET, settings
 
@@ -36,7 +37,7 @@ from app.config import JWT_DEFAULT_SECRET, settings
 DEFAULT_SECRET = JWT_DEFAULT_SECRET
 SECRET_KEY = settings.JWT_SECRET
 
-# token 有效期（秒）。生产 access token 一般 15~30 分钟，靠 refresh token 续期。
+# token 有效期默认值（秒）；实际签发读 settings.ACCESS_TOKEN_TTL_SECONDS，便于按环境配置。
 TOKEN_TTL_SECONDS = 3600
 
 
@@ -46,10 +47,18 @@ class TokenError(Exception):
 
 @dataclass
 class TokenPayload:
-    """从 token 里解析出的身份信息。"""
+    """从 token 里解析出的身份信息。
+
+    username / token_version 是账号体系引入的：
+    - 演示/历史 token（通过 /auth/token 签发）没有 sub，username 为空；
+    - 账号密码登录签发的 token 带 sub + tv，鉴权时会回查账号表确认
+      账号仍 active 且 token_version 未变（改密/重置/停用立即失效）。
+    """
     tenant_id: str
     exp: int
     role: str = "user"   # user / admin，管理接口要用
+    username: str = ""
+    token_version: int = 0
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -66,12 +75,16 @@ def _b64url_decode(text: str) -> bytes:
 
 
 def issue_token(tenant_id: str, *, role: str = "user",
-                ttl: int = TOKEN_TTL_SECONDS, secret: str = SECRET_KEY) -> str:
-    """签发 JWT（服务端调用，模拟登录成功后发凭证）。
+                username: str = "", token_version: int = 0,
+                ttl: Optional[int] = None,
+                secret: str = SECRET_KEY) -> str:
+    """签发 JWT（服务端调用，登录成功后发凭证）。
 
-    生产里这个函数在登录接口里：校验用户名密码/API Key 通过后，
-    把该账号归属的 tenant_id 写进 token 签发。绝不让客户端自己传 tenant_id。
+    账号密码登录时传入 username 与 token_version（写入 sub / tv）；
+    历史调用（演示签发、测试）不传则生成不带 sub 的旧格式 token，保持兼容。
     """
+    if ttl is None:
+        ttl = settings.ACCESS_TOKEN_TTL_SECONDS
     if secret == DEFAULT_SECRET:
         # 默认密钥只应出现在 prototype/测试档；每次签发告警一次，不再静默 pass。
         logging.getLogger("enterprise_kb").warning(
@@ -86,6 +99,9 @@ def issue_token(tenant_id: str, *, role: str = "user",
         "iat": now,                 # issued at：签发时间
         "exp": now + ttl,           # expiration：过期时间，校验时必须检查
     }
+    if username:
+        payload["sub"] = username
+        payload["tv"] = token_version
     h = _b64url_encode(json.dumps(header, separators=(",", ":")).encode())
     p = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode())
     signing_input = f"{h}.{p}".encode()
@@ -106,6 +122,14 @@ def verify_token(token: str, *, secret: str = SECRET_KEY) -> TokenPayload:
 
     h, p, sig = parts
     signing_input = f"{h}.{p}".encode()
+
+    # 头部声明 alg 必须是 HS256：防止 token 头被改成 none/其它算法造成混淆。
+    try:
+        header = json.loads(_b64url_decode(h))
+    except Exception as exc:
+        raise TokenError("token header 解析失败") from exc
+    if not isinstance(header, dict) or header.get("alg") != "HS256":
+        raise TokenError("不支持的 token 签名算法")
 
     # 用同样的 secret 重算签名。compare_digest 是常量时间比较，
     # 防止通过比较耗时逐字节猜出正确签名（时序攻击）。
@@ -133,4 +157,10 @@ def verify_token(token: str, *, secret: str = SECRET_KEY) -> TokenPayload:
     if not tenant_id:
         raise TokenError("token 缺少 tenant_id")
 
-    return TokenPayload(tenant_id=tenant_id, exp=exp, role=payload.get("role", "user"))
+    return TokenPayload(
+        tenant_id=tenant_id,
+        exp=exp,
+        role=payload.get("role", "user"),
+        username=payload.get("sub", "") or "",
+        token_version=int(payload.get("tv", 0) or 0),
+    )
