@@ -37,6 +37,9 @@
         <el-menu-item index="/tenants">
           <el-icon><OfficeBuilding /></el-icon><template #title>租户与配置</template>
         </el-menu-item>
+        <el-menu-item v-if="auth.isAdmin" index="/users">
+          <el-icon><UserFilled /></el-icon><template #title>账号管理</template>
+        </el-menu-item>
         <el-menu-item index="/evaluation">
           <el-icon><DataAnalysis /></el-icon><template #title>效果看板</template>
         </el-menu-item>
@@ -75,11 +78,15 @@
           <el-tag v-if="auth.isAdmin" size="small" type="warning" effect="light" round>管理员</el-tag>
           <el-dropdown trigger="click" @command="handleCommand">
             <div class="avatar-btn">
-              <el-avatar :size="32" class="header-avatar">{{ auth.tenantId.slice(0, 1).toUpperCase() }}</el-avatar>
+              <el-avatar :size="32" class="header-avatar">{{ (auth.username || auth.tenantId).slice(0, 1).toUpperCase() }}</el-avatar>
+              <span v-if="auth.username" class="avatar-name">{{ auth.username }}</span>
               <el-icon class="avatar-caret"><ArrowDown /></el-icon>
             </div>
             <template #dropdown>
               <el-dropdown-menu>
+                <el-dropdown-item disabled>
+                  当前账号：{{ auth.username || '演示 token' }}
+                </el-dropdown-item>
                 <el-dropdown-item command="tenant">
                   <el-icon><OfficeBuilding /></el-icon> 当前租户：{{ auth.tenantId }}
                 </el-dropdown-item>
@@ -125,7 +132,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ChatDotRound, Cpu, FolderOpened, OfficeBuilding, DataAnalysis,
-  Expand, Fold, Menu, ArrowRight, ArrowDown, Document, SwitchButton,
+  Expand, Fold, Menu, ArrowRight, ArrowDown, Document, SwitchButton, UserFilled,
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { getStats } from '@/api/resources'
@@ -311,6 +318,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 }
 .tenant-tag { display: inline-flex; align-items: center; gap: 4px; }
 .avatar-btn { display: flex; align-items: center; gap: 4px; cursor: pointer; outline: none; }
+.avatar-name { font-size: 13px; color: var(--kb-text); font-weight: 500; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .header-avatar {
   background: var(--kb-gradient-brand);
   color: #fff;

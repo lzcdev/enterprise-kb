@@ -125,3 +125,30 @@ def get_limiter() -> RateLimiter:
         else:
             raise ValueError(f"未知 RATE_LIMIT_BACKEND: {settings.RATE_LIMIT_BACKEND}")
     return _limiter
+
+
+# 登录失败防护：独立的限流器实例，按 IP + 用户名分桶。
+# 不复用 get_limiter()：那个按租户 60 次/分钟，对暴力破解太宽松，而且登录前还没有租户身份。
+# 后端跟随 RATE_LIMIT_BACKEND（生产用 redis 多副本共享）；窗口内成功/失败都计数，
+# 上限 LOGIN_MAX_ATTEMPTS（默认 10 次/分钟）足够防脚本撞库又不影响正常用户。
+_login_limiter: RateLimiter | None = None
+
+
+def get_login_limiter() -> RateLimiter:
+    global _login_limiter
+    if _login_limiter is None:
+        max_calls = settings.LOGIN_MAX_ATTEMPTS
+        window = settings.LOGIN_WINDOW_SECONDS
+        if settings.RATE_LIMIT_BACKEND == "redis":
+            _login_limiter = RedisWindowLimiter(max_calls=max_calls, window_seconds=window)
+        elif settings.RATE_LIMIT_BACKEND == "memory":
+            _login_limiter = SlidingWindowLimiter(max_calls=max_calls, window_seconds=window)
+        else:
+            raise ValueError(f"未知 RATE_LIMIT_BACKEND: {settings.RATE_LIMIT_BACKEND}")
+    return _login_limiter
+
+
+def _reset_login_limiter() -> None:
+    """仅供测试：清空登录限流器单例。"""
+    global _login_limiter
+    _login_limiter = None

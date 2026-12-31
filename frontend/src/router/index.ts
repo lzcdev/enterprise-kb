@@ -22,6 +22,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'agent', name: 'agent', component: () => import('@/views/AgentView.vue'), meta: { title: 'Agent 工作台' } },
       { path: 'documents', name: 'documents', component: () => import('@/views/DocumentsView.vue'), meta: { title: '知识库管理' } },
       { path: 'tenants', name: 'tenants', component: () => import('@/views/TenantsView.vue'), meta: { title: '租户与配置' } },
+      { path: 'users', name: 'users', component: () => import('@/views/UsersView.vue'), meta: { title: '账号管理' } },
       { path: 'evaluation', name: 'evaluation', component: () => import('@/views/EvaluationView.vue'), meta: { title: '效果看板' } },
     ],
   },

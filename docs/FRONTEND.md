@@ -34,10 +34,11 @@
 
 | 路由 | 页面 | 核心能力 |
 |---|---|---|
-| `/login` | 登录 | 选租户+角色换 JWT；演示环境说明（生产接 SSO） |
+| `/login` | 登录 | 账号密码登录（POST `/auth/login`）；演示账号提示（生产用管理员创建账号或接 SSO） |
 | `/chat` | 问答工作台 | SSE 流式打字机、引用溯源折叠卡、有用/没用反馈、停止生成 |
 | `/documents` | 知识库管理 | 拖拽上传+进度、文档列表、chunk 数/状态、删除、概览统计 |
 | `/tenants` | 租户与配置 | 租户列表、四层配置覆盖链与来源标记（需 admin） |
+| `/users` | 账号管理 | 账号列表、新建账号（用户名/密码/租户/角色）、停用启用、切换角色、重置密码（需 admin） |
 | `/evaluation` | 效果看板 | RAGAS 四指标、用户反馈有用率、最近反馈明细 |
 
 ## 三、目录结构与每层职责
@@ -105,13 +106,13 @@ cd frontend && npm install && npm run dev
 ## 六、安全边界（诚实说明）
 
 - 前端路由守卫只防"手滑访问"，**真正的安全在后端 JWT**：租户身份来自 token，`/documents`、`/feedback` 全部按 token 里的 tenant_id 过滤，前端改 body 无效。
-- 登录页选租户即登录是**演示 demo**（`/auth/token`）暴露的便利，生产必须关掉 demo 签发接口（`DEMO_TOKEN_ISSUER=false`），换真实 SSO；代码里已留开关。
+- 登录页已改为**账号密码登录**（`POST /auth/login`）：身份（租户/角色）由账号记录决定，客户端不能自报。`/auth/token` 演示签发接口在 prototype 档仍保留做兼容/联调，生产必须 `DEMO_TOKEN_ISSUER=false` 并切 `USER_STORE_BACKEND=pg`；企业 SSO 尚未实现。
 - token 存 localStorage 是原型档实现，生产应换 HttpOnly Cookie 防 XSS。
 
 ## 七、端到端实测（真实命令输出）
 
 ```
-登录 → POST /auth/token                     200，token 177 字符
+登录 → POST /auth/login                     200，token 205 字符（账号 admin）
 上传 → POST /documents/upload (客服FAQ.md) 201，7 chunks，status=ready
 统计 → GET  /documents/stats                1 文档 / 7 chunks / deterministic-hash
 问答 → POST /ask (忘记密码怎么办？)         命中并溯源到 客服FAQ.md

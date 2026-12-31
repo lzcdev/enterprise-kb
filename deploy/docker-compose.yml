@@ -94,6 +94,9 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-}
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me}
       DEMO_TOKEN_ISSUER: ${DEMO_TOKEN_ISSUER:-false}
+      # 账号体系：生产档（local-prod）要求落 PostgreSQL；首次部署用 scripts/create_user.py 建管理员
+      USER_STORE_BACKEND: ${USER_STORE_BACKEND:-pg}
+      ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-3600}
       CHROMA_PERSIST_DIR: /app/data/chroma
       # W0：原文入对象存储、元数据落库。默认 local/json 与历史一致；
       # 生产在 .env 里切 minio/pg 并注入真实凭证（见 docs/PRODUCTION.md）。
@@ -101,6 +104,8 @@ services:
       DOCUMENT_STORE_BACKEND: ${DOCUMENT_STORE_BACKEND:-json}
       # 租户配置存储：默认 memory；生产可在 .env 切 pg（PG_DSN 指向 postgres 服务）。
       TENANT_STORE_BACKEND: ${TENANT_STORE_BACKEND:-memory}
+      # 账号表 DSN：留空回退 PG_DSN；与租户/文档同库时无需单独配置
+      USERS_PG_DSN: ${USERS_PG_DSN:-}
       PG_DSN: ${PG_DSN:-postgresql://kb_user:dev_password_change_me@postgres:5432/enterprise_kb}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_USER:-minioadmin}

@@ -41,40 +41,35 @@
       <div class="form-card">
         <div class="form-heading">
           <h2>欢迎回来</h2>
-          <p>选择租户与角色，进入企业知识库控制台</p>
+          <p>使用账号密码登录企业知识库控制台</p>
         </div>
 
         <el-form label-position="top" @submit.prevent="handleLogin">
-          <el-form-item label="租户空间">
-            <el-select v-model="tenant" size="large" style="width: 100%">
-              <el-option label="default · 默认租户" value="default" />
-              <el-option label="law_firm · 律所客户" value="law_firm" />
-              <el-option label="startup · 初创客户" value="startup" />
-            </el-select>
+          <el-form-item label="用户名">
+            <el-input
+              v-model="username" size="large" placeholder="请输入用户名"
+              autocomplete="username" :prefix-icon="User"
+            />
           </el-form-item>
-          <el-form-item label="访问角色">
-            <el-radio-group v-model="role" size="large" class="role-group">
-              <el-radio-button value="user">
-                <el-icon><User /></el-icon> 普通用户
-              </el-radio-button>
-              <el-radio-button value="admin">
-                <el-icon><Tools /></el-icon> 管理员
-              </el-radio-button>
-            </el-radio-group>
+          <el-form-item label="密码">
+            <el-input
+              v-model="password" type="password" show-password size="large"
+              placeholder="请输入密码" autocomplete="current-password" :prefix-icon="Lock"
+            />
           </el-form-item>
           <el-alert
             type="info"
             :closable="false"
             show-icon
             class="demo-alert"
-            title="演示环境"
-            description="选择租户即登录，后端签发 JWT。生产环境请接入企业 SSO，禁止客户端自报租户身份。"
+            title="演示环境（prototype 档）"
+            description="内置演示账号：admin / admin123（管理员）、law_admin / admin123、startup_user / admin123。生产环境请用管理员账号或 scripts/create_user.py 创建账号。"
           />
           <el-button
             type="primary" size="large" class="submit-btn"
             :loading="loading" native-type="submit"
           >
-            进入控制台 <el-icon><ArrowRight /></el-icon>
+            登录控制台 <el-icon><ArrowRight /></el-icon>
           </el-button>
         </el-form>
         <div class="form-footer">演示项目 · 企业级多租户 RAG 实践</div>
@@ -87,24 +82,29 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ChatDotRound, FolderOpened, DataAnalysis, OfficeBuilding, User, Tools, ArrowRight } from '@element-plus/icons-vue'
+import { ChatDotRound, FolderOpened, DataAnalysis, OfficeBuilding, User, Lock, ArrowRight } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage } from '@/api/client'
 
 const auth = useAuthStore()
 const router = useRouter()
 const route = useRoute()
-const tenant = ref('default')
-const role = ref<'user' | 'admin'>('admin')
+const username = ref('')
+const password = ref('')
 const loading = ref(false)
 
 async function handleLogin() {
+  if (!username.value.trim() || !password.value) {
+    ElMessage.warning('请输入用户名和密码')
+    return
+  }
   loading.value = true
   try {
-    await auth.login(tenant.value, role.value)
+    await auth.login(username.value.trim(), password.value)
+    password.value = ''
     const redirect = (route.query.redirect as string) || '/chat'
     router.push(redirect)
-    ElMessage.success(`已登录：${tenant.value}`)
+    ElMessage.success(`已登录：${auth.username}（${auth.tenantId}）`)
   } catch (e) {
     ElMessage.error(errorMessage(e))
   } finally {
@@ -199,9 +199,6 @@ async function handleLogin() {
 .form-heading { margin-bottom: 32px; }
 .form-heading h2 { font-size: 28px; font-weight: 700; letter-spacing: -0.03em; margin: 0 0 8px; }
 .form-heading p { color: var(--kb-text-muted); font-size: 14px; margin: 0; }
-.role-group { display: flex; width: 100%; }
-.role-group :deep(.el-radio-button) { flex: 1; }
-.role-group :deep(.el-radio-button__inner) { width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .demo-alert { margin-bottom: 24px; }
 .submit-btn {
   width: 100%; height: 46px;
