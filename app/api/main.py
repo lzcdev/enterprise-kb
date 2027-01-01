@@ -31,8 +31,18 @@ from app.services.document_service import DocumentService, build_document_store
 from app.services.ingest_tasks import IngestPipeline
 from app.observability.tracing import get_trace_id, log_event, new_trace_id
 from app.rag_service import RAGService
+from app.security.audit import record_audit
 from app.security.auth import TokenError, TokenPayload, issue_token, verify_token
+from app.security.email_tokens import (
+    PURPOSE_EMAIL_VERIFY,
+    PURPOSE_PASSWORD_RESET,
+    consume_email_token,
+    issue_email_token,
+    peek_email_token,
+)
+from app.security.mailer import get_mailer
 from app.security.mfa import DIGITS, PERIOD_SECONDS, provisioning_uri
+from app.security.refresh_tokens import InvalidRefreshTokenError, get_refresh_service
 from app.security.oidc import (
     OIDCError,
     OIDCStateError,
@@ -42,8 +52,13 @@ from app.security.oidc import (
     pkce_challenge,
     verify_sso_state,
 )
-from app.security.passwords import PasswordPolicyError
-from app.security.ratelimit import get_limiter, get_login_limiter, get_mfa_limiter
+from app.security.passwords import PasswordPolicyError, validate_password_policy
+from app.security.ratelimit import (
+    get_email_limiter,
+    get_limiter,
+    get_login_limiter,
+    get_mfa_limiter,
+)
 from app.security.users import (
     ExternalAccountError,
     InvalidCredentialsError,
@@ -311,6 +326,7 @@ class CreateUserRequest(BaseModel):
     password: str
     tenant_id: str = "default"
     role: str = "user"
+    email: str = ""
 
 
 class UpdateUserRequest(BaseModel):
@@ -327,8 +343,8 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _issue_session(user) -> dict:
-    """登录成功后的统一响应体：本地 access token 身份全部来自账号记录。"""
+def _access_payload(user) -> dict:
+    """access token 身份报文：tenant_id/role 全部来自账号记录。"""
     token = issue_token(
         user.tenant_id, role=user.role, username=user.username,
         token_version=user.token_version,
@@ -340,6 +356,16 @@ def _issue_session(user) -> dict:
         "username": user.username,
         "tenant_id": user.tenant_id,
         "role": user.role,
+    }
+
+
+def _issue_session(user) -> dict:
+    """建立完整登录会话：短期 access token + 可轮换 refresh token。"""
+    refresh_token, refresh_expires_in = get_refresh_service().issue(user)
+    return {
+        **_access_payload(user),
+        "refresh_token": refresh_token,
+        "refresh_expires_in": refresh_expires_in,
     }
 
 
@@ -357,11 +383,15 @@ def login(req: LoginRequest, request: Request):
     ip = _client_ip(request)
     if not get_login_limiter().allow(f"{ip}:{raw_name}"):
         log_event("login_rate_limited", username=raw_name, ip=ip)
+        record_audit("login_failed", actor=raw_name, target=raw_name, ip=ip,
+                     outcome="denied", reason="rate_limited")
         raise HTTPException(status_code=429, detail="登录尝试过于频繁，请稍后再试")
     try:
         user = get_user_service().authenticate(req.username, req.password)
     except InvalidCredentialsError as exc:
         log_event("login_failed", username=raw_name, ip=ip)
+        record_audit("login_failed", actor=raw_name, target=raw_name, ip=ip,
+                     outcome="failure", reason="bad_credentials")
         raise HTTPException(
             status_code=401, detail="用户名或密码错误",
             headers={"WWW-Authenticate": "Bearer"},
@@ -376,9 +406,13 @@ def login(req: LoginRequest, request: Request):
             ttl=settings.MFA_CHALLENGE_TTL_SECONDS,
         )
         log_event("login_mfa_challenge", username=user.username, tenant_id=user.tenant_id)
+        record_audit("login_mfa_challenge", actor=user.username, target=user.username,
+                     tenant_id=user.tenant_id, ip=ip)
         return {"mfa_required": True, "mfa_token": mfa_token}
     log_event("login_success", username=user.username,
               tenant_id=user.tenant_id, role=user.role)
+    record_audit("login_success", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id, ip=ip, role=user.role)
     return _issue_session(user)
 
 
@@ -407,6 +441,9 @@ def verify_mfa_login(req: MfaVerifyRequest, request: Request):
     ip = _client_ip(request)
     if not get_mfa_limiter().allow(f"{ip}:{payload.username}"):
         log_event("mfa_rate_limited", username=payload.username, ip=ip)
+        record_audit("mfa_verify_failed", actor=payload.username,
+                     target=payload.username, ip=ip, outcome="denied",
+                     reason="rate_limited")
         raise HTTPException(status_code=429, detail="验证尝试过于频繁，请稍后再试")
     service = get_user_service()
     user = service.get(payload.username)
@@ -418,10 +455,65 @@ def verify_mfa_login(req: MfaVerifyRequest, request: Request):
         user = service.verify_mfa(payload.username, req.code)
     except (InvalidMfaCodeError, MfaError) as exc:
         log_event("mfa_failed", username=payload.username, ip=ip)
+        record_audit("mfa_verify_failed", actor=payload.username,
+                     target=payload.username, ip=ip, outcome="failure",
+                     reason="invalid_code")
         raise HTTPException(status_code=401, detail="验证码不正确或已过期") from exc
     _service.registry.require_active(user.tenant_id)
     log_event("mfa_login_success", username=user.username, tenant_id=user.tenant_id)
+    record_audit("login_success", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id, ip=ip, role=user.role, mfa=True)
     return _issue_session(user)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = ""
+
+
+@app.post("/auth/refresh")
+def refresh_session(req: RefreshRequest, request: Request):
+    """用 refresh token 轮换新会话：旧 refresh token 立刻作废，返回新的 access + refresh。
+
+    - 已轮换过的 token 再次出现视为重放：吊销整条会话家族并记录审计；
+    - 账号停用/改密后 token_version 变化，旧 refresh token 一并失效；
+    - 账号或租户状态实时校验，与 access token 同一套边界。
+    """
+    ip = _client_ip(request)
+    try:
+        user, refresh_token, refresh_expires_in = get_refresh_service().rotate(
+            req.refresh_token, get_user_service())
+    except InvalidRefreshTokenError as exc:
+        record_audit(
+            "refresh_reuse_detected" if exc.reused else "refresh_failed",
+            actor=exc.username, target=exc.username, ip=ip,
+            outcome="denied" if exc.reused else "failure", reason=str(exc),
+        )
+        raise HTTPException(
+            status_code=401, detail=str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    _service.registry.require_active(user.tenant_id)
+    payload = {
+        **_access_payload(user),
+        "refresh_token": refresh_token,
+        "refresh_expires_in": refresh_expires_in,
+    }
+    record_audit("token_refreshed", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id, ip=ip)
+    return payload
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str = ""
+
+
+@app.post("/auth/logout")
+def logout(req: LogoutRequest, request: Request):
+    """退出登录：吊销 refresh token 所属的整个会话家族。幂等——token 不存在也返回 ok。"""
+    username = get_refresh_service().revoke(req.refresh_token)
+    if username:
+        record_audit("logout", actor=username, target=username, ip=_client_ip(request))
+    return {"ok": True}
 
 
 @app.get("/auth/me")
@@ -435,15 +527,17 @@ def auth_me(identity: TokenPayload = Depends(get_current_tenant)):
         "exp": identity.exp,
         "mfa_enabled": bool(user.mfa_enabled) if user else False,
         "auth_source": user.auth_source if user else "",
+        "email": user.email if user else "",
+        "email_verified": bool(user.email_verified) if user else False,
     }
 
 
 @app.post("/auth/change-password")
-def change_password(req: ChangePasswordRequest,
+def change_password(req: ChangePasswordRequest, request: Request,
                     identity: TokenPayload = Depends(get_current_tenant)):
     """自助改密：校验原密码 → 写新哈希 → token_version+1 使旧 token 失效。
 
-    返回新 token，前端替换后当前会话可无缝继续，不需要重新登录。
+    返回新会话（access + refresh token），前端替换后当前会话可无缝继续，不需要重新登录。
     """
     if not identity.username:
         raise HTTPException(status_code=400, detail="当前 token 未绑定账号，无法修改密码")
@@ -451,6 +545,9 @@ def change_password(req: ChangePasswordRequest,
         user = get_user_service().change_password(
             identity.username, req.old_password, req.new_password)
     except InvalidCredentialsError as exc:
+        record_audit("password_change_failed", actor=identity.username,
+                     target=identity.username, tenant_id=identity.tenant_id,
+                     ip=_client_ip(request), outcome="failure")
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PasswordPolicyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -458,16 +555,9 @@ def change_password(req: ChangePasswordRequest,
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except UserNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    token = issue_token(
-        user.tenant_id, role=user.role, username=user.username,
-        token_version=user.token_version,
-    )
-    return {
-        "ok": True,
-        "access_token": token,
-        "token_type": "bearer",
-        "expires_in": settings.ACCESS_TOKEN_TTL_SECONDS,
-    }
+    record_audit("password_changed", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id, ip=_client_ip(request))
+    return {"ok": True, **_issue_session(user)}
 
 
 # ===== MFA 管理（自助绑定 / 启用 / 关闭）=====
@@ -501,6 +591,8 @@ def mfa_setup(identity: TokenPayload = Depends(get_current_tenant)):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (MfaError, ExternalAccountError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    record_audit("mfa_setup_started", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id)
     return {
         "secret": secret,
         "otpauth_uri": provisioning_uri(secret, user.username, issuer=settings.MFA_ISSUER),
@@ -528,6 +620,8 @@ def mfa_enable(req: MfaEnableRequest,
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except UserNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    record_audit("mfa_enabled", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id)
     return {"ok": True, "recovery_codes": recovery_codes, **_issue_session(user)}
 
 
@@ -540,9 +634,14 @@ def mfa_disable(req: MfaDisableRequest,
         user = get_user_service().disable_mfa(username, req.password, req.code)
     except (InvalidCredentialsError, InvalidMfaCodeError, MfaError,
             ExternalAccountError) as exc:
+        record_audit("mfa_disable_failed", actor=identity.username,
+                     target=identity.username, tenant_id=identity.tenant_id,
+                     outcome="failure", reason=str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except UserNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    record_audit("mfa_disabled", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id)
     return {"ok": True, **_issue_session(user)}
 
 
@@ -580,20 +679,25 @@ def sso_login(next: str = "/chat"):
 
 
 @app.get("/auth/sso/callback")
-def sso_callback(code: str = "", state: str = "", error: str = ""):
+def sso_callback(request: Request, code: str = "", state: str = "", error: str = ""):
     """IdP 回调：校验 state → 换 token → 验 id_token → 映射/创建本地账号 → 一次性 ticket。
 
-    任何失败都 302 回前端登录页并带 sso_error 错误码（具体原因只写服务端日志）。
+    任何失败都 302 回前端登录页并带 sso_error 错误码（具体原因只写服务端日志 + 审计）。
     """
     if not settings.OIDC_ENABLED:
         raise HTTPException(status_code=404, detail="未启用 SSO")
+    ip = _client_ip(request)
     if error:
         log_event("sso_callback_error", provider_error=error[:80])
+        record_audit("sso_login_failed", ip=ip, outcome="failure",
+                     reason="provider_denied")
         return _sso_error_redirect("provider_denied")
     try:
         payload = verify_sso_state(state)
     except OIDCStateError as exc:
         log_event("sso_state_invalid", error=str(exc))
+        record_audit("sso_login_failed", ip=ip, outcome="failure",
+                     reason="invalid_state")
         return _sso_error_redirect("invalid_state")
     if not code:
         return _sso_error_redirect("missing_code")
@@ -604,6 +708,8 @@ def sso_callback(code: str = "", state: str = "", error: str = ""):
         claims = client.validate_id_token(tokens["id_token"], nonce=payload["nonce"])
     except OIDCError as exc:
         log_event("sso_token_failed", error=str(exc))
+        record_audit("sso_login_failed", ip=ip, outcome="failure",
+                     reason="token_failed")
         return _sso_error_redirect("token_failed")
 
     try:
@@ -614,12 +720,20 @@ def sso_callback(code: str = "", state: str = "", error: str = ""):
         _service.registry.require_active(user.tenant_id)
     except (SsoAccountConflictError, SsoProvisioningDisabledError) as exc:
         log_event("sso_provision_rejected", error=str(exc))
+        record_audit("sso_login_failed", actor=claims.username,
+                     target=claims.username, ip=ip, outcome="failure",
+                     reason="account_conflict")
         return _sso_error_redirect("account_conflict")
     except (UserError, TenantNotFoundError, TenantSuspendedError) as exc:
         log_event("sso_account_rejected", error=str(exc))
+        record_audit("sso_login_failed", actor=claims.username,
+                     target=claims.username, ip=ip, outcome="denied",
+                     reason="account_disabled")
         return _sso_error_redirect("account_disabled")
     except ValueError:
         log_event("sso_account_rejected", error="invalid username from claims")
+        record_audit("sso_login_failed", ip=ip, outcome="failure",
+                     reason="invalid_username")
         return _sso_error_redirect("account_conflict")
     if user.status != "active":
         return _sso_error_redirect("account_disabled")
@@ -627,6 +741,8 @@ def sso_callback(code: str = "", state: str = "", error: str = ""):
     session = _issue_session(user)
     ticket = get_sso_ticket_store().issue({**session, "next": payload.get("next", "/chat")})
     log_event("sso_login_success", username=user.username, tenant_id=user.tenant_id)
+    record_audit("sso_login_success", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id, ip=ip, role=user.role)
     base = settings.FRONTEND_BASE_URL.rstrip("/")
     return RedirectResponse(f"{base}/sso/callback?ticket={ticket}", status_code=302)
 
@@ -640,6 +756,215 @@ def sso_exchange(req: SsoExchangeRequest):
     return data
 
 
+# ===== 邮箱验证与找回密码 =====
+def _frontend_link(path: str, token: str) -> str:
+    return f"{settings.FRONTEND_BASE_URL.rstrip('/')}{path}?token={token}"
+
+
+def _send_password_reset_email(user) -> None:
+    """签发一次性重置 token 并发邮件；发送失败只记日志（不向调用方泄露账号是否存在）。"""
+    token = issue_email_token(
+        PURPOSE_PASSWORD_RESET, user.username, user.email, user.token_version)
+    link = _frontend_link("/reset-password", token)
+    minutes = max(1, settings.EMAIL_TOKEN_TTL_SECONDS // 60)
+    text = (
+        f"你好 {user.username}：\n\n"
+        f"我们收到了重置企业知识库账号密码的请求。请在 {minutes} 分钟内打开下面的链接设置新密码：\n"
+        f"{link}\n\n"
+        "如果这不是你本人的操作，请忽略本邮件，你的密码不会改变。\n"
+    )
+    try:
+        get_mailer().send(user.email, "企业知识库 - 重置密码", text)
+    except Exception as exc:  # noqa: BLE001 - 邮件服务故障不影响接口通用响应
+        log_event("email_send_failed", to=user.email, error=str(exc)[:200])
+
+
+def _send_email_verification(user) -> None:
+    """签发邮箱验证 token 并发确认邮件。"""
+    token = issue_email_token(
+        PURPOSE_EMAIL_VERIFY, user.username, user.email, user.token_version)
+    link = _frontend_link("/verify-email", token)
+    text = (
+        f"你好 {user.username}：\n\n"
+        "请打开下面的链接完成企业知识库账号的邮箱验证：\n"
+        f"{link}\n\n"
+        "如果这不是你本人的操作，请忽略本邮件。\n"
+    )
+    try:
+        get_mailer().send(user.email, "企业知识库 - 验证邮箱", text)
+    except Exception as exc:  # noqa: BLE001
+        log_event("email_send_failed", to=user.email, error=str(exc)[:200])
+
+
+class EmailUpdateRequest(BaseModel):
+    email: str
+    password: str = ""
+
+
+class EmailTokenRequest(BaseModel):
+    token: str = ""
+
+
+class ForgotPasswordRequest(BaseModel):
+    identifier: str = ""
+
+
+class CompleteResetRequest(BaseModel):
+    token: str
+    new_password: str
+
+
+@app.get("/auth/options")
+def auth_options():
+    """登录页公开配置：是否启用 SSO / 找回密码（不暴露 IdP 或 SMTP 细节）。"""
+    return {
+        "sso_enabled": bool(settings.OIDC_ENABLED),
+        "sso_provider": settings.OIDC_PROVIDER_NAME,
+        "password_reset_enabled": bool(settings.PASSWORD_RESET_ENABLED),
+    }
+
+
+@app.post("/auth/email")
+def update_email(req: EmailUpdateRequest, request: Request,
+                 identity: TokenPayload = Depends(get_current_tenant)):
+    """绑定 / 修改邮箱：必须校验当前密码；修改后需重新验证，并发送确认邮件。"""
+    username = _require_account(identity)
+    ip = _client_ip(request)
+    try:
+        user = get_user_service().set_email(username, req.email, req.password)
+    except (InvalidCredentialsError, ExternalAccountError, UserError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    record_audit("email_changed", actor=username, target=username,
+                 tenant_id=identity.tenant_id, ip=ip, email=user.email)
+    sent = False
+    if user.email and get_email_limiter().allow(f"email-change:{ip}"):
+        _send_email_verification(user)
+        sent = True
+    return {"ok": True, "email": user.email, "email_verified": user.email_verified,
+            "verification_sent": sent}
+
+
+@app.post("/auth/email/verify-request")
+def request_email_verification(request: Request,
+                               identity: TokenPayload = Depends(get_current_tenant)):
+    """重新发送邮箱验证邮件（限流按 IP）。"""
+    username = _require_account(identity)
+    ip = _client_ip(request)
+    if not get_email_limiter().allow(f"verify:{ip}"):
+        record_audit("email_verification_requested", actor=username, target=username,
+                     ip=ip, outcome="denied", reason="rate_limited")
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+    user = get_user_service().get(username)
+    if user is None:
+        raise HTTPException(status_code=404, detail="账号不存在")
+    if not user.email:
+        raise HTTPException(status_code=400, detail="请先绑定邮箱")
+    if user.email_verified:
+        return {"ok": True, "email": user.email, "email_verified": True,
+                "verification_sent": False}
+    _send_email_verification(user)
+    record_audit("email_verification_requested", actor=username, target=username,
+                 tenant_id=user.tenant_id, ip=ip)
+    return {"ok": True, "email": user.email, "email_verified": False,
+            "verification_sent": True}
+
+
+@app.post("/auth/email/verify")
+def verify_email(req: EmailTokenRequest, request: Request):
+    """消费邮箱验证 token：一次性有效，改过邮箱则旧链接作废。"""
+    ip = _client_ip(request)
+    record = consume_email_token(PURPOSE_EMAIL_VERIFY, req.token)
+    if record is None:
+        record_audit("email_verify_failed", ip=ip, outcome="failure",
+                     reason="invalid_token")
+        raise HTTPException(status_code=400, detail="验证链接无效或已过期，请重新发送")
+    try:
+        user = get_user_service().mark_email_verified(record.username, record.email)
+    except (UserError, UserNotFoundError) as exc:
+        record_audit("email_verify_failed", target=record.username, ip=ip,
+                     outcome="failure", reason="stale_token")
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    record_audit("email_verified", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id, ip=ip)
+    return {"ok": True, "email": user.email, "email_verified": True}
+
+
+@app.post("/auth/forgot-password")
+def forgot_password(req: ForgotPasswordRequest, request: Request):
+    """申请重置密码：无论账号/邮箱是否存在都返回同一文案，避免账号枚举。"""
+    if not settings.PASSWORD_RESET_ENABLED:
+        raise HTTPException(status_code=404, detail="未开启找回密码")
+    ip = _client_ip(request)
+    identifier = (req.identifier or "").strip()
+    generic = {"ok": True, "message": "如果账号存在且已绑定邮箱，重置邮件已发送，请查收"}
+    if not get_email_limiter().allow(f"forgot:{ip}"):
+        log_event("password_reset_rate_limited", ip=ip)
+        record_audit("password_reset_requested", target=identifier[:64], ip=ip,
+                     outcome="denied", reason="rate_limited")
+        return generic
+    user = get_user_service().find_by_identifier(identifier)
+    if user is None or user.status != "active" or not user.email:
+        record_audit("password_reset_requested", target=identifier[:64], ip=ip,
+                     outcome="failure", reason="no_resettable_account")
+        return generic
+    _send_password_reset_email(user)
+    record_audit("password_reset_requested", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id, ip=ip)
+    return generic
+
+
+@app.post("/auth/reset-password")
+def complete_password_reset(req: CompleteResetRequest, request: Request):
+    """用邮件里的一次性 token 设置新密码：口令策略不通过不烧 token；成功后全部旧会话失效。"""
+    if not settings.PASSWORD_RESET_ENABLED:
+        raise HTTPException(status_code=404, detail="未开启找回密码")
+    ip = _client_ip(request)
+    service = get_user_service()
+    record = peek_email_token(PURPOSE_PASSWORD_RESET, req.token)
+    if record is None:
+        record_audit("password_reset_failed", ip=ip, outcome="failure",
+                     reason="invalid_token")
+        raise HTTPException(status_code=400, detail="重置链接无效或已过期，请重新申请")
+    user = service.get(record.username)
+    if (user is None or user.status != "active" or user.auth_source != "local"
+            or user.token_version != record.token_version
+            or user.email.lower() != record.email.lower()):
+        # 链接签发后账号改过密码 / 邮箱或被停用：旧链接作废
+        record_audit("password_reset_failed", target=record.username,
+                     tenant_id=user.tenant_id if user else "", ip=ip,
+                     outcome="failure", reason="stale_token")
+        raise HTTPException(status_code=400, detail="重置链接无效或已过期，请重新申请")
+    try:
+        validate_password_policy(req.new_password, username=user.username)
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if consume_email_token(PURPOSE_PASSWORD_RESET, req.token) is None:
+        record_audit("password_reset_failed", target=record.username, ip=ip,
+                     outcome="failure", reason="token_already_used")
+        raise HTTPException(status_code=400, detail="重置链接无效或已过期，请重新申请")
+    user = service.reset_password(user.username, req.new_password)
+    record_audit("password_reset_completed", actor=user.username, target=user.username,
+                 tenant_id=user.tenant_id, ip=ip)
+    return {"ok": True, "message": "密码已重置，请使用新密码登录"}
+
+
+# ===== 安全审计查询（管理员）=====
+@app.get("/audit/logs")
+def list_audit_logs(action: str = "", actor: str = "", target: str = "",
+                    tenant_id: str = "", outcome: str = "",
+                    limit: int = 50, offset: int = 0,
+                    identity: TokenPayload = Depends(require_admin)):
+    """管理员查询审计日志（最新在前）。只读，不提供修改/删除接口。"""
+    from app.security.audit import get_audit_store
+
+    logs = get_audit_store().query(
+        action=action, actor=actor, target=target, tenant_id=tenant_id,
+        outcome=outcome, limit=limit, offset=offset)
+    return {"logs": [r.to_dict() for r in logs], "count": len(logs)}
+
+
 # ===== 账号管理（管理员）=====
 @app.get("/users")
 def list_users(tenant_id: Optional[str] = None,
@@ -650,23 +975,29 @@ def list_users(tenant_id: Optional[str] = None,
 
 
 @app.post("/users", status_code=201)
-def create_user(req: CreateUserRequest,
+def create_user(req: CreateUserRequest, request: Request,
                 identity: TokenPayload = Depends(require_admin)):
     """管理员创建账号。租户不存在由全局 handler 映射 404。"""
     try:
         user = get_user_service().create_user(
-            req.username, req.password, tenant_id=req.tenant_id, role=req.role)
+            req.username, req.password, tenant_id=req.tenant_id, role=req.role,
+            email=req.email)
     except PasswordPolicyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except UserExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except UserError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    record_audit("user_created", actor=identity.username, target=user.username,
+                 tenant_id=user.tenant_id, ip=_client_ip(request),
+                 role=user.role)
     return user.public_dict()
 
 
 @app.patch("/users/{username}")
-def update_user(username: str, req: UpdateUserRequest,
+def update_user(username: str, req: UpdateUserRequest, request: Request,
                 identity: TokenPayload = Depends(require_admin)):
     """修改账号角色/状态（停用立即生效：旧 token 下一次请求即 401）。"""
     try:
@@ -678,11 +1009,14 @@ def update_user(username: str, req: UpdateUserRequest,
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (UserError, LastAdminError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    record_audit("user_updated", actor=identity.username, target=user.username,
+                 tenant_id=user.tenant_id, ip=_client_ip(request),
+                 role=user.role, status=user.status)
     return user.public_dict()
 
 
 @app.post("/users/{username}/reset-password")
-def reset_password(username: str, req: ResetPasswordRequest,
+def reset_password(username: str, req: ResetPasswordRequest, request: Request,
                    identity: TokenPayload = Depends(require_admin)):
     """管理员重置密码：旧 token 全部失效，返回不含新密码的确认。"""
     try:
@@ -691,11 +1025,16 @@ def reset_password(username: str, req: ResetPasswordRequest,
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except UserNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ExternalAccountError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    record_audit("password_reset_by_admin", actor=identity.username,
+                 target=user.username, tenant_id=user.tenant_id,
+                 ip=_client_ip(request))
     return {"ok": True, "username": user.username}
 
 
 @app.post("/users/{username}/reset-mfa")
-def reset_user_mfa(username: str,
+def reset_user_mfa(username: str, request: Request,
                    identity: TokenPayload = Depends(require_admin)):
     """管理员重置某账号的 MFA 绑定（用户丢失验证器且恢复码用完时的兜底）。
 
@@ -705,6 +1044,9 @@ def reset_user_mfa(username: str,
         user = get_user_service().reset_mfa(username)
     except UserNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    record_audit("mfa_reset_by_admin", actor=identity.username,
+                 target=user.username, tenant_id=user.tenant_id,
+                 ip=_client_ip(request))
     return {"ok": True, "username": user.username, "mfa_enabled": user.mfa_enabled}
 
 

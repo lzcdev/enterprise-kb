@@ -59,6 +59,9 @@
               placeholder="请输入密码" autocomplete="current-password" :prefix-icon="Lock"
             />
           </el-form-item>
+          <div v-if="passwordResetEnabled" class="forgot-row">
+            <router-link to="/forgot-password" class="forgot-link">忘记密码？</router-link>
+          </div>
           <el-alert
             type="info"
             :closable="false"
@@ -125,6 +128,7 @@ const mfaToken = ref('')
 const mfaCode = ref('')
 const ssoEnabled = ref(false)
 const ssoLabel = ref('企业 SSO 登录')
+const passwordResetEnabled = ref(false)
 
 const apiBase = import.meta.env.VITE_API_BASE || '/api'
 
@@ -212,11 +216,13 @@ onMounted(async () => {
     router.replace({ path: '/login', query: route.query.redirect ? { redirect: route.query.redirect } : {} })
   }
   try {
-    const { data } = await http.get('/auth/sso/config')
-    ssoEnabled.value = !!data.enabled
-    if (data.provider) ssoLabel.value = `使用 ${data.provider} 登录`
+    const { data } = await http.get('/auth/options')
+    ssoEnabled.value = !!data.sso_enabled
+    passwordResetEnabled.value = !!data.password_reset_enabled
+    if (data.sso_provider) ssoLabel.value = `使用 ${data.sso_provider} 登录`
   } catch {
     ssoEnabled.value = false
+    passwordResetEnabled.value = false
   }
 })
 </script>
@@ -308,6 +314,9 @@ onMounted(async () => {
 .form-heading h2 { font-size: 28px; font-weight: 700; letter-spacing: -0.03em; margin: 0 0 8px; }
 .form-heading p { color: var(--kb-text-muted); font-size: 14px; margin: 0; }
 .demo-alert { margin-bottom: 24px; }
+.forgot-row { display: flex; justify-content: flex-end; margin: -10px 0 16px; }
+.forgot-link { font-size: 13px; color: var(--kb-primary); text-decoration: none; }
+.forgot-link:hover { text-decoration: underline; }
 .submit-btn {
   width: 100%; height: 46px;
   font-size: 15px; font-weight: 600;

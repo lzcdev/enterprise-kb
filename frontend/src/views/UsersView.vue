@@ -28,6 +28,18 @@
       <el-table :data="users" v-loading="loading" stripe empty-text="暂无账号">
         <el-table-column prop="username" label="用户名" min-width="140" />
         <el-table-column prop="tenant_id" label="租户" min-width="110" />
+        <el-table-column label="邮箱" min-width="190">
+          <template #default="{ row }">
+            <template v-if="row.email">
+              <span>{{ row.email }}</span>
+              <el-tag
+                v-if="row.email_verified" type="success" size="small"
+                effect="plain" round class="ml-tag"
+              >已验证</el-tag>
+            </template>
+            <span v-else class="muted">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="登录方式" width="100">
           <template #default="{ row }">
             <el-tag size="small" effect="plain" round>
@@ -82,6 +94,9 @@
           <el-input v-model="form.password" type="password" show-password
                     placeholder="至少 8 位，不包含用户名" autocomplete="new-password" />
         </el-form-item>
+        <el-form-item label="邮箱（可选，用于找回密码）">
+          <el-input v-model="form.email" placeholder="name@example.com" autocomplete="off" />
+        </el-form-item>
         <el-form-item label="所属租户">
           <el-select v-model="form.tenant_id" style="width: 100%">
             <el-option v-for="t in tenants" :key="t" :label="t" :value="t" />
@@ -131,6 +146,8 @@ interface Account {
   status: 'active' | 'disabled'
   auth_source?: 'local' | 'oidc'
   mfa_enabled?: boolean
+  email?: string
+  email_verified?: boolean
   created_at: number
   updated_at: number
 }
@@ -143,7 +160,9 @@ const saving = ref(false)
 const error = ref('')
 
 const createOpen = ref(false)
-const form = reactive({ username: '', password: '', tenant_id: 'default', role: 'user' as 'user' | 'admin' })
+const form = reactive({
+  username: '', password: '', email: '', tenant_id: 'default', role: 'user' as 'user' | 'admin',
+})
 
 const resetOpen = ref(false)
 const resetTarget = ref('')
@@ -178,6 +197,7 @@ async function load() {
 function openCreate() {
   form.username = ''
   form.password = ''
+  form.email = ''
   form.tenant_id = tenants.value[0] || 'default'
   form.role = 'user'
   createOpen.value = true
@@ -282,4 +302,6 @@ onMounted(load)
 .notice { margin-bottom: 16px; }
 .error-text { color: var(--kb-danger, #ef4444); margin-bottom: 12px; font-size: 13px; }
 .dialog-hint { color: var(--kb-text-muted); font-size: 12px; line-height: 1.7; }
+.ml-tag { margin-left: 6px; }
+.muted { color: var(--kb-text-faint); }
 </style>

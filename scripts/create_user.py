@@ -42,6 +42,7 @@ def main() -> int:
     parser.add_argument("--password", help="密码；不传则交互输入（推荐）")
     parser.add_argument("--tenant", default="default", help="所属租户，默认 default")
     parser.add_argument("--role", default="user", choices=("user", "admin"), help="角色")
+    parser.add_argument("--email", default="", help="邮箱（可选，用于找回密码与邮箱验证）")
     parser.add_argument("--reset-password", action="store_true", help="账号已存在时重置密码")
     args = parser.parse_args()
 
@@ -57,14 +58,16 @@ def main() -> int:
     else:
         try:
             user = service.create_user(args.username, password,
-                                       tenant_id=args.tenant, role=args.role)
+                                       tenant_id=args.tenant, role=args.role,
+                                       email=args.email)
         except (PasswordPolicyError, ValueError, UserExistsError) as exc:
             print(f"创建失败: {exc}", file=sys.stderr)
             return 1
         except TenantNotFoundError as exc:
             print(f"创建失败: {exc}", file=sys.stderr)
             return 1
-        print(f"已创建账号: {user.username}（tenant={user.tenant_id}, role={user.role}）")
+        print(f"已创建账号: {user.username}（tenant={user.tenant_id}, role={user.role}, "
+              f"email={user.email or '未设置'}）")
 
     if (settings.USER_STORE_BACKEND or "memory").lower() == "memory":
         print("注意：当前 USER_STORE_BACKEND=memory，账号只存在于本进程，脚本退出即丢失；"

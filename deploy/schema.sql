@@ -50,10 +50,11 @@ CREATE TABLE IF NOT EXISTS users (
     mfa_enabled        BOOLEAN NOT NULL DEFAULT FALSE,-- 是否已绑定 TOTP
     mfa_secret         TEXT NOT NULL DEFAULT '',      -- TOTP base32 密钥（生产建议字段级加密/KMS）
     mfa_recovery_codes TEXT NOT NULL DEFAULT '[]',    -- 恢复码哈希 JSON 数组（一次性）
-    mfa_last_step      INTEGER NOT NULL DEFAULT 0     -- 最近通过的 TOTP 时间步，防重放
+    mfa_last_step      INTEGER NOT NULL DEFAULT 0,    -- 最近通过的 TOTP 时间步，防重放
+    email_verified     BOOLEAN NOT NULL DEFAULT FALSE -- 邮箱是否已通过验证链接确认
 );
 CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id);
--- 老库升级：补 MFA / SSO 字段（幂等）
+-- 老库升级：补 MFA / SSO / 邮箱字段（幂等）
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_source TEXT NOT NULL DEFAULT 'local';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS external_subject TEXT NOT NULL DEFAULT '';
@@ -61,8 +62,28 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_secret TEXT NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_recovery_codes TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_last_step INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_subject
     ON users (auth_source, external_subject) WHERE external_subject <> '';
+-- 邮箱全局唯一（忽略大小写，空串不参与）：找回密码靠邮箱定位账号
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email
+    ON users (lower(email)) WHERE email <> '';
+
+-- 安全审计日志（AUDIT_LOG_BACKEND=pg 时使用）：只追加，应用层不提供修改/删除接口。
+CREATE TABLE IF NOT EXISTS auth_audit_logs (
+    id         BIGSERIAL PRIMARY KEY,
+    ts         DOUBLE PRECISION NOT NULL,
+    action     TEXT NOT NULL,                  -- login_success / password_changed / mfa_enabled ...
+    actor      TEXT NOT NULL DEFAULT '',       -- 发起人账号（匿名事件为空）
+    target     TEXT NOT NULL DEFAULT '',       -- 被操作账号
+    tenant_id  TEXT NOT NULL DEFAULT '',
+    ip         TEXT NOT NULL DEFAULT '',
+    outcome    TEXT NOT NULL DEFAULT 'success',-- success / failure / denied
+    detail     TEXT NOT NULL DEFAULT '{}'      -- JSON 附加信息（不含任何密钥/口令）
+);
+CREATE INDEX IF NOT EXISTS idx_auth_audit_ts ON auth_audit_logs (ts DESC);
+CREATE INDEX IF NOT EXISTS idx_auth_audit_action ON auth_audit_logs (action);
+CREATE INDEX IF NOT EXISTS idx_auth_audit_target ON auth_audit_logs (target);
 
 -- 文档元数据（DOCUMENT_STORE_BACKEND=pg 时使用）。
 -- 与原文(MinIO)、向量(Milvus)分离：关系库只管元数据 + 建库状态，各司其职。

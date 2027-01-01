@@ -44,8 +44,19 @@ from app.security.passwords import (
 )
 
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,31}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 ROLES = ("user", "admin")
 STATUSES = ("active", "disabled")
+
+
+def normalize_email(raw: str) -> str:
+    """邮箱统一小写并做基本格式校验；空串表示未设置。"""
+    email = (raw or "").strip().lower()
+    if not email:
+        return ""
+    if len(email) > 254 or not EMAIL_RE.match(email):
+        raise ValueError("邮箱格式不正确")
+    return email
 
 
 class UserError(Exception):
@@ -113,6 +124,7 @@ class User:
     mfa_secret: str = ""          # TOTP base32 密钥；绑定中为 pending，启用后生效
     mfa_recovery_codes: list[str] = field(default_factory=list)  # 恢复码哈希，一次性
     mfa_last_step: int = 0        # 最近通过的 TOTP 时间步，防重放
+    email_verified: bool = False  # 邮箱是否已通过一次性链接验证
 
     def public_dict(self) -> dict:
         """对外展示用：绝不包含 password_hash / mfa_secret / 恢复码哈希。"""
@@ -122,6 +134,7 @@ class User:
             "role": self.role,
             "status": self.status,
             "email": self.email,
+            "email_verified": self.email_verified,
             "auth_source": self.auth_source,
             "mfa_enabled": self.mfa_enabled,
             "created_at": self.created_at,
@@ -215,8 +228,16 @@ class UserService:
             raise TenantNotFoundError(f"租户未注册: {tenant_id}")
 
     # ---------- 创建 ----------
+    def _check_email_available(self, email: str, exclude_username: str = "") -> None:
+        """邮箱全局唯一：找回密码靠邮箱定位账号，重名会导致重置到别人账号。"""
+        if not email:
+            return
+        for u in self._store.list_all():
+            if u.username != exclude_username and u.email.lower() == email:
+                raise UserError("邮箱已被其他账号使用")
+
     def create_user(self, username: str, password: str, tenant_id: str,
-                    role: str = "user") -> User:
+                    role: str = "user", email: str = "") -> User:
         name = normalize_username(username)
         if role not in ROLES:
             raise ValueError(f"角色只能是 {ROLES}")
@@ -224,18 +245,21 @@ class UserService:
             raise ValueError("tenant_id 不能为空")
         self._require_tenant(tenant_id)
         validate_password_policy(password, username=name)
-        now = time.time()
-        user = User(
-            username=name,
-            tenant_id=tenant_id,
-            password_hash=hash_password(password),
-            role=role,
-            status="active",
-            token_version=0,
-            created_at=now,
-            updated_at=now,
-        )
+        normalized_email = normalize_email(email)
         with self._lock:
+            self._check_email_available(normalized_email)
+            now = time.time()
+            user = User(
+                username=name,
+                tenant_id=tenant_id,
+                password_hash=hash_password(password),
+                role=role,
+                status="active",
+                token_version=0,
+                created_at=now,
+                updated_at=now,
+                email=normalized_email,
+            )
             self._store.create(user)
         log_event("user_created", username=user.username,
                   tenant_id=user.tenant_id, role=user.role)
@@ -350,6 +374,75 @@ class UserService:
                 raise ExternalAccountError("外部身份（SSO）账号不支持本地密码，请由 IdP 管理")
             user = self._apply_password(user, new_password)
         log_event("password_reset", username=user.username)
+        return user
+
+    # ---------- 邮箱与找回密码 ----------
+    def find_by_email(self, email: str) -> Optional[User]:
+        """按邮箱找账号（找回密码用）：只返回本地密码账号，找不到返回 None。"""
+        try:
+            target = normalize_email(email)
+        except ValueError:
+            return None
+        if not target:
+            return None
+        for u in self._store.list_all():
+            if u.auth_source == "local" and u.email.lower() == target:
+                return u
+        return None
+
+    def find_by_identifier(self, identifier: str) -> Optional[User]:
+        """忘记密码输入框允许填用户名或邮箱。"""
+        text = (identifier or "").strip()
+        if not text:
+            return None
+        if "@" in text:
+            return self.find_by_email(text)
+        try:
+            user = self.get(text)
+        except ValueError:
+            return None
+        if user is not None and user.auth_source != "local":
+            return None
+        return user
+
+    def set_email(self, username: str, email: str, password: str) -> User:
+        """修改绑定邮箱：必须校验当前密码（防止会话被劫持后改邮箱 → 重置密码接管账号）。
+
+        修改后 email_verified 置 False，需重新通过验证链接确认。
+        """
+        with self._lock:
+            user = self.get(username)
+            if user is None:
+                raise UserNotFoundError(f"账号不存在: {username}")
+            if user.auth_source != "local":
+                raise ExternalAccountError("外部身份（SSO）账号的邮箱由 IdP 管理")
+            if user.status != "active":
+                raise InvalidCredentialsError("账号已停用")
+            if not verify_password(password if isinstance(password, str) else "",
+                                    user.password_hash):
+                raise InvalidCredentialsError("密码不正确")
+            normalized = normalize_email(email)
+            self._check_email_available(normalized, exclude_username=user.username)
+            user.email = normalized
+            user.email_verified = False
+            user.updated_at = time.time()
+            self._store.update(user)
+        log_event("email_changed", username=user.username, email=user.email)
+        return user
+
+    def mark_email_verified(self, username: str, email: str) -> User:
+        """验证链接点击后标记邮箱已验证；邮箱期间被改过则拒绝（旧链接作废）。"""
+        with self._lock:
+            user = self.get(username)
+            if user is None:
+                raise UserNotFoundError(f"账号不存在: {username}")
+            if user.email.lower() != (email or "").strip().lower() or not user.email:
+                raise UserError("邮箱已变更，请重新发送验证邮件")
+            if not user.email_verified:
+                user.email_verified = True
+                user.updated_at = time.time()
+                self._store.update(user)
+        log_event("email_verified", username=user.username, email=user.email)
         return user
 
     # ---------- MFA（TOTP + 恢复码） ----------
@@ -497,6 +590,7 @@ class UserService:
                     raise UserError("账号已停用")
                 if email and existing.email != email:
                     existing.email = email
+                    existing.email_verified = True   # 邮箱来自 IdP 声明，视为已验证
                     existing.updated_at = time.time()
                     self._store.update(existing)
                 return existing
@@ -514,6 +608,7 @@ class UserService:
                 username=name, tenant_id=tenant_id, password_hash="!",
                 role="user", status="active", token_version=0,
                 created_at=now, updated_at=now, email=email,
+                email_verified=bool(email),
                 auth_source="oidc", external_subject=subject,
             )
             self._store.create(user)
