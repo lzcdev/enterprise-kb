@@ -177,3 +177,28 @@ def _reset_mfa_limiter() -> None:
     """仅供测试：清空 MFA 限流器单例。"""
     global _mfa_limiter
     _mfa_limiter = None
+
+
+# 找回密码 / 邮箱验证发送限流：按 IP 分桶，防止拿接口刷邮件轰炸别人邮箱。
+# 独立于登录限流：忘记密码的用户不应该因为之前登录失败被一起挡掉。
+_email_limiter: RateLimiter | None = None
+
+
+def get_email_limiter() -> RateLimiter:
+    global _email_limiter
+    if _email_limiter is None:
+        max_calls = settings.EMAIL_MAX_ATTEMPTS
+        window = settings.EMAIL_WINDOW_SECONDS
+        if settings.RATE_LIMIT_BACKEND == "redis":
+            _email_limiter = RedisWindowLimiter(max_calls=max_calls, window_seconds=window)
+        elif settings.RATE_LIMIT_BACKEND == "memory":
+            _email_limiter = SlidingWindowLimiter(max_calls=max_calls, window_seconds=window)
+        else:
+            raise ValueError(f"未知 RATE_LIMIT_BACKEND: {settings.RATE_LIMIT_BACKEND}")
+    return _email_limiter
+
+
+def _reset_email_limiter() -> None:
+    """仅供测试：清空邮件发送限流器单例。"""
+    global _email_limiter
+    _email_limiter = None

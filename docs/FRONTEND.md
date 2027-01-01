@@ -34,13 +34,17 @@
 
 | 路由 | 页面 | 核心能力 |
 |---|---|---|
-| `/login` | 登录 | 账号密码登录（POST `/auth/login`）；已绑定 MFA 的账号自动切到第二步输入 6 位动态码或恢复码（`/auth/mfa/verify`）；启用 SSO 时显示 IdP 登录按钮；演示账号提示 |
-| `/sso/callback` | SSO 回调 | 接收后端 302 传来的一次性 ticket，`POST /auth/sso/exchange` 换取 access token 后跳转回原页面 |
+| `/login` | 登录 | 账号密码登录（POST `/auth/login`）；已绑定 MFA 的账号自动切到第二步输入 6 位动态码或恢复码（`/auth/mfa/verify`）；启动时调 `GET /auth/options` 读取 SSO 按钮与「忘记密码？」入口；演示账号提示 |
+| `/sso/callback` | SSO 回调 | 接收后端 302 传来的一次性 ticket，`POST /auth/sso/exchange` 换取 access token / refresh token 后跳转回原页面 |
+| `/forgot-password` | 找回密码 | 输入用户名或邮箱申请重置（`POST /auth/forgot-password`），统一提示不暴露账号是否存在 |
+| `/reset-password` | 重置密码 | 邮件链接 `?token=` 带入一次性 token，设置新密码（`POST /auth/reset-password`），成功后跳登录页 |
+| `/verify-email` | 验证邮箱 | 邮件链接 `?token=` 自动 `POST /auth/email/verify`，展示成功/失效状态 |
 | `/chat` | 问答工作台 | SSE 流式打字机、引用溯源折叠卡、有用/没用反馈、停止生成 |
 | `/documents` | 知识库管理 | 拖拽上传+进度、文档列表、chunk 数/状态、删除、概览统计 |
 | `/tenants` | 租户与配置 | 租户列表、四层配置覆盖链与来源标记（需 admin） |
-| `/users` | 账号管理 | 账号列表（含登录方式 / MFA 状态）、新建账号、停用启用、切换角色、重置密码、重置 MFA（需 admin） |
-| `/security` | 账号安全 | 当前账号自助开启/关闭 MFA：展示 base32 密钥与 otpauth 链接、输入动态码确认绑定、一次性展示恢复码 |
+| `/users` | 账号管理 | 账号列表（含邮箱与验证状态 / 登录方式 / MFA 状态）、新建账号（可填邮箱）、停用启用、切换角色、重置密码、重置 MFA（需 admin） |
+| `/security` | 账号安全 | 当前账号自助：邮箱展示/修改（需密码）/发送验证邮件、修改密码、开启/关闭 MFA（base32 密钥与 otpauth 链接、一次性展示恢复码） |
+| `/audit` | 审计日志 | 管理员筛选（action / outcome / actor / target）与分页查看安全审计记录（需 admin） |
 | `/evaluation` | 效果看板 | RAGAS 四指标、用户反馈有用率、最近反馈明细 |
 
 ## 三、目录结构与每层职责
@@ -48,15 +52,15 @@
 ```
 frontend/src/
 ├── api/
-│   ├── client.ts        # axios 实例：baseURL、JWT 注入、401 统一跳登录
+│   ├── client.ts        # axios 实例：baseURL、JWT 注入、401 静默续期（单飞 refresh + 重放原请求）、续期失败跳登录
 │   ├── chat.ts          # /ask + /ask/stream（SSE 帧解析）
 │   └── resources.ts     # 文档/反馈/评测看板的接口
 ├── stores/
-│   ├── auth.ts          # 登录态、token 持久化
+│   ├── auth.ts          # 登录态、access / refresh token 持久化、refreshSession、logout（吊销会话家族）
 │   └── chat.ts          # 消息列表、流式状态、反馈
 ├── router/index.ts      # 路由 + 守卫（前端第一道门，非安全边界）
 ├── layouts/MainLayout.vue  # 侧边栏+顶栏 shell
-├── views/               # 五个页面
+├── views/               # 页面视图（登录/SSO 回调/找回与重置密码/验证邮箱/问答/文档/租户/账号/账号安全/审计/看板）
 ├── types/index.ts       # 与后端 pydantic 模型对齐的 TS 类型
 └── main.ts              # 应用入口：Pinia/Router/ElementPlus 装配
 ```
@@ -74,7 +78,7 @@ axios 要等响应体完整才交给调用方，做不到打字机效果。用�
 
 ### 2. 401 为什么放拦截器而不是每个组件处理
 
-token 过期是全局事件。每个 API 调用点各写一遍 401 跳转，漏一处就是"页面挂着但数据全失败"的诡异 BUG。axios 响应拦截器单点兜底：清登录态 + 跳登录页。同理，JWT 请求头在请求拦截器统一注入，组件里看不到 token 细节。
+token 过期是全局事件。每个 API 调用点各写一遍 401 跳转，漏一处就是"页面挂着但数据全失败"的诡异 BUG。axios 响应拦截器单点兜底：收到 401 且本地有 refresh token 时，先走 `refreshSession()`（单飞 `refreshPromise`，并发 401 只发一次刷新）拿新 access token，再带 `_retried` 标记重放原请求；刷新失败才 `clearSession()` 并跳登录页（带 `redirect` 参数）。`/auth/login`、`/auth/mfa/verify`、`/auth/sso/*`、`/auth/refresh`、`/auth/logout` 这些认证端点自身豁免，401 留给页面展示错误。同理，JWT 请求头在请求拦截器统一注入，组件里看不到 token 细节。
 
 ## 五、本地启动与联调
 
@@ -110,7 +114,7 @@ cd frontend && npm install && npm run dev
 - 前端路由守卫只防"手滑访问"，**真正的安全在后端 JWT**：租户身份来自 token，`/documents`、`/feedback` 全部按 token 里的 tenant_id 过滤，前端改 body 无效。
 - 登录页是**账号密码登录**（`POST /auth/login`）：身份（租户/角色）由账号记录决定，客户端不能自报。已绑定 MFA 的账号第一步只拿到短期 `mfa_token`（auth store 不落 token），必须通过 `/auth/mfa/verify` 才建立会话；axios 拦截器对 `/auth/login`、`/auth/mfa/verify`、`/auth/sso/*` 的 401 不跳转，留给页面展示错误。`/auth/token` 演示签发接口在 prototype 档仍保留做兼容/联调，生产必须 `DEMO_TOKEN_ISSUER=false` 并切 `USER_STORE_BACKEND=pg`。
 - 企业 SSO 登录：登录页读取 `GET /auth/sso/config` 决定是否显示 IdP 按钮；回调用一次性 ticket 换 token，access_token 不出现在 URL；SSO 账号的 MFA 由 IdP 负责，本地「账号安全」页只对本地账号开放绑定。
-- 仍未做：refresh token（access token 过期需重新登录）、找回密码 / 邮件验证、HttpOnly Cookie 存储。token 存 localStorage 是原型档实现，生产应换 HttpOnly Cookie 防 XSS。
+- 会话续期：access token 过期时由 axios 拦截器自动用 refresh token 轮换续期（单飞，失败才跳登录）；退出登录调 `/auth/logout` 吊销服务端会话家族。refresh token 与 access token 一样存 localStorage，生产应换 HttpOnly Cookie 防 XSS；仍未做：LDAP / SCIM 目录同步、CSP / 安全响应头（建议在反代统一加）。
 
 ## 七、端到端实测（真实命令输出）
 

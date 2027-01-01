@@ -3,7 +3,7 @@
     <div class="page-header">
       <div>
         <h1 class="page-title">账号安全</h1>
-        <p class="page-subtitle">管理当前账号的两步验证（MFA）：TOTP 动态码 + 一次性恢复码</p>
+        <p class="page-subtitle">管理当前账号的邮箱、登录密码与两步验证（MFA）：TOTP 动态码 + 一次性恢复码</p>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="load">刷新</el-button>
@@ -37,6 +37,63 @@
       </div>
     </div>
 
+    <!-- 邮箱：找回密码与邮箱验证 -->
+    <div class="kb-card">
+      <h3 class="card-title">邮箱与找回密码</h3>
+      <el-alert
+        v-if="me.auth_source && me.auth_source !== 'local'"
+        type="info" :closable="false" show-icon
+        title="SSO 账号的邮箱由企业 IdP 管理"
+        description="当前账号通过企业 SSO 登录，找回密码与邮箱验证由 IdP 负责。"
+      />
+      <template v-else>
+        <p class="hint">
+          绑定邮箱后可使用「忘记密码」通过邮件重置；修改邮箱需要验证当前密码，
+          修改后需点击验证邮件里的链接完成验证。
+        </p>
+        <div class="email-row">
+          <div class="email-value">
+            <span>{{ me.email || '未绑定邮箱' }}</span>
+            <el-tag
+              v-if="me.email"
+              :type="me.email_verified ? 'success' : 'warning'"
+              size="small" effect="light" round
+            >
+              {{ me.email_verified ? '已验证' : '未验证' }}
+            </el-tag>
+          </div>
+          <div class="actions">
+            <el-button @click="openEmail">修改邮箱</el-button>
+            <el-button
+              v-if="me.email && !me.email_verified"
+              type="primary" plain :loading="busy" @click="sendVerification"
+            >
+              发送验证邮件
+            </el-button>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- 登录密码 -->
+    <div class="kb-card">
+      <h3 class="card-title">登录密码</h3>
+      <el-alert
+        v-if="me.auth_source && me.auth_source !== 'local'"
+        type="info" :closable="false" show-icon
+        title="SSO 账号的密码由企业 IdP 管理"
+      />
+      <template v-else>
+        <p class="hint">
+          修改密码后当前账号所有旧会话（access / refresh token）立即失效，当前页面会自动换用新会话。
+        </p>
+        <div class="actions">
+          <el-button @click="openPassword">修改密码</el-button>
+        </div>
+      </template>
+    </div>
+
+    <!-- 两步验证 -->
     <div class="kb-card">
       <h3 class="card-title">两步验证（TOTP）</h3>
       <el-alert
@@ -108,6 +165,49 @@
         <el-button type="danger" :loading="busy" @click="confirmDisable">确认关闭</el-button>
       </template>
     </el-dialog>
+
+    <!-- 修改邮箱 -->
+    <el-dialog v-model="emailOpen" title="修改邮箱" width="420px" @closed="resetEmail">
+      <el-form label-position="top">
+        <el-form-item label="新邮箱">
+          <el-input v-model="emailForm.email" placeholder="name@example.com" autocomplete="email" />
+        </el-form-item>
+        <el-form-item label="当前密码">
+          <el-input
+            v-model="emailForm.password" type="password" show-password
+            autocomplete="current-password" placeholder="修改邮箱需要验证当前密码"
+          />
+        </el-form-item>
+      </el-form>
+      <div class="dialog-hint">保存后会向新邮箱发送验证链接，点击链接后邮箱状态变为已验证。</div>
+      <template #footer>
+        <el-button @click="emailOpen = false">取消</el-button>
+        <el-button type="primary" :loading="busy" @click="confirmEmail">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 修改密码 -->
+    <el-dialog v-model="passwordOpen" title="修改密码" width="420px" @closed="resetPassword">
+      <el-form label-position="top">
+        <el-form-item label="当前密码">
+          <el-input v-model="passwordForm.oldPassword" type="password" show-password autocomplete="current-password" />
+        </el-form-item>
+        <el-form-item label="新密码">
+          <el-input
+            v-model="passwordForm.newPassword" type="password" show-password
+            autocomplete="new-password" placeholder="至少 8 位，不包含用户名"
+          />
+        </el-form-item>
+        <el-form-item label="确认新密码">
+          <el-input v-model="passwordForm.confirm" type="password" show-password autocomplete="new-password" />
+        </el-form-item>
+      </el-form>
+      <div class="dialog-hint">修改后所有旧会话失效，当前页面会自动更新凭证，无需重新登录。</div>
+      <template #footer>
+        <el-button @click="passwordOpen = false">取消</el-button>
+        <el-button type="primary" :loading="busy" @click="confirmChangePassword">确认修改</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -116,7 +216,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import http, { errorMessage } from '@/api/client'
-import { useAuthStore } from '@/stores/auth'
+import { useAuthStore, type SessionResult } from '@/stores/auth'
 
 interface Me {
   username: string
@@ -124,6 +224,8 @@ interface Me {
   role: string
   auth_source?: string
   mfa_enabled?: boolean
+  email?: string
+  email_verified?: boolean
 }
 
 interface SetupResult {
@@ -131,13 +233,13 @@ interface SetupResult {
   otpauth_uri: string
 }
 
-interface EnableResult {
-  access_token: string
-  recovery_codes: string[]
-}
+type EnableResult = SessionResult & { recovery_codes: string[] }
 
 const auth = useAuthStore()
-const me = reactive<Me>({ username: '', tenant_id: '', role: 'user', auth_source: '', mfa_enabled: false })
+const me = reactive<Me>({
+  username: '', tenant_id: '', role: 'user', auth_source: '', mfa_enabled: false,
+  email: '', email_verified: false,
+})
 const busy = ref(false)
 const setupOpen = ref(false)
 const setup = reactive({ secret: '', otpauth_uri: '' })
@@ -146,6 +248,11 @@ const recoveryOpen = ref(false)
 const recoveryCodes = ref<string[]>([])
 const disableOpen = ref(false)
 const disableForm = reactive({ password: '', code: '' })
+
+const emailOpen = ref(false)
+const emailForm = reactive({ email: '', password: '' })
+const passwordOpen = ref(false)
+const passwordForm = reactive({ oldPassword: '', newPassword: '', confirm: '' })
 
 async function load() {
   try {
@@ -185,7 +292,7 @@ async function confirmEnable() {
   busy.value = true
   try {
     const { data } = await http.post<EnableResult>('/auth/mfa/enable', { code: setupCode.value.trim() })
-    auth.updateToken(data.access_token)
+    auth.applySession(data)
     setupOpen.value = false
     recoveryCodes.value = data.recovery_codes
     recoveryOpen.value = true
@@ -205,16 +312,100 @@ async function confirmDisable() {
   }
   busy.value = true
   try {
-    const { data } = await http.post<{ access_token: string }>('/auth/mfa/disable', {
+    const { data } = await http.post<SessionResult>('/auth/mfa/disable', {
       password: disableForm.password,
       code: disableForm.code,
     })
-    auth.updateToken(data.access_token)
+    auth.applySession(data)
     disableOpen.value = false
     disableForm.password = ''
     disableForm.code = ''
     me.mfa_enabled = false
     ElMessage.success('MFA 已关闭')
+  } catch (e) {
+    ElMessage.error(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+function openEmail() {
+  emailForm.email = me.email || ''
+  emailForm.password = ''
+  emailOpen.value = true
+}
+
+function resetEmail() {
+  emailForm.email = ''
+  emailForm.password = ''
+}
+
+async function confirmEmail() {
+  if (!emailForm.email.trim() || !emailForm.password) {
+    ElMessage.warning('请输入新邮箱和当前密码')
+    return
+  }
+  busy.value = true
+  try {
+    const { data } = await http.post('/auth/email', {
+      email: emailForm.email.trim(),
+      password: emailForm.password,
+    })
+    me.email = data.email
+    me.email_verified = !!data.email_verified
+    emailOpen.value = false
+    ElMessage.success(data.verification_sent ? '邮箱已更新，验证邮件已发送' : '邮箱已更新')
+  } catch (e) {
+    ElMessage.error(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function sendVerification() {
+  busy.value = true
+  try {
+    const { data } = await http.post('/auth/email/verify-request')
+    me.email_verified = !!data.email_verified
+    ElMessage.success(data.email_verified ? '邮箱已验证' : '验证邮件已发送，请查收')
+  } catch (e) {
+    ElMessage.error(errorMessage(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+function openPassword() {
+  passwordForm.oldPassword = ''
+  passwordForm.newPassword = ''
+  passwordForm.confirm = ''
+  passwordOpen.value = true
+}
+
+function resetPassword() {
+  passwordForm.oldPassword = ''
+  passwordForm.newPassword = ''
+  passwordForm.confirm = ''
+}
+
+async function confirmChangePassword() {
+  if (!passwordForm.oldPassword || !passwordForm.newPassword) {
+    ElMessage.warning('请输入当前密码和新密码')
+    return
+  }
+  if (passwordForm.newPassword !== passwordForm.confirm) {
+    ElMessage.warning('两次输入的新密码不一致')
+    return
+  }
+  busy.value = true
+  try {
+    const { data } = await http.post<SessionResult>('/auth/change-password', {
+      old_password: passwordForm.oldPassword,
+      new_password: passwordForm.newPassword,
+    })
+    auth.applySession(data)
+    passwordOpen.value = false
+    ElMessage.success('密码已修改，其它会话已全部失效')
   } catch (e) {
     ElMessage.error(errorMessage(e))
   } finally {
@@ -235,9 +426,12 @@ onMounted(load)
 .label { font-size: 12px; color: var(--kb-text-muted); margin-bottom: 6px; }
 .value { font-size: 14px; font-weight: 600; display: flex; align-items: center; }
 .ml { margin-left: 6px; }
+.kb-card + .kb-card { margin-top: 18px; }
 .card-title { margin: 0 0 12px; font-size: 15px; font-weight: 650; }
 .hint { color: var(--kb-text-muted); font-size: 13px; line-height: 1.7; margin: 0 0 16px; }
 .actions { display: flex; gap: 10px; }
+.email-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.email-value { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; word-break: break-all; }
 .step { font-size: 13px; color: var(--kb-text-muted); margin: 12px 0 8px; }
 .step:first-child { margin-top: 0; }
 .secret-box {
@@ -267,6 +461,7 @@ onMounted(load)
   font-size: 13px;
   letter-spacing: 0.04em;
 }
+.dialog-hint { color: var(--kb-text-muted); font-size: 12px; line-height: 1.7; }
 @media (max-width: 768px) {
   .info-row { grid-template-columns: 1fr 1fr; }
 }

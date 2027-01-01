@@ -120,8 +120,11 @@ class Settings(BaseSettings):
     DEMO_TOKEN_ISSUER: bool | None = None
     # JWT 签名密钥：prototype 档允许默认密钥；生产档 validate_runtime 会强制拒绝。
     JWT_SECRET: str = JWT_DEFAULT_SECRET
-    # access token 有效期（秒）：生产建议缩短并配合 refresh token（尚未实现）
+    # access token 有效期（秒）：配合 refresh token 后生产建议缩短到 900 秒左右
     ACCESS_TOKEN_TTL_SECONDS: int = 3600
+    # refresh token 有效期（秒）：不透明随机串，只存哈希；每次刷新轮换，检测重放后吊销整个会话家族。
+    # 存储跟随 RATE_LIMIT_BACKEND：memory（prototype 单进程）/ redis（生产档多副本共享）。
+    REFRESH_TOKEN_TTL_SECONDS: int = 7 * 24 * 3600
 
     # ===== 账号体系（用户名密码登录）=====
     # backend: "memory"（默认，零依赖，prototype 档预置演示账号）
@@ -148,6 +151,33 @@ class Settings(BaseSettings):
     # 二次验证失败限流（按 IP + 用户名）：防 6 位数字码被暴力枚举
     MFA_MAX_ATTEMPTS: int = 5
     MFA_WINDOW_SECONDS: int = 60
+
+    # ===== 安全审计日志 =====
+    # backend: "memory"（原型/测试，进程内，进程退出即失）
+    #          "jsonl"（单机追加写文件，适合小规模部署）
+    #          "pg"（PostgreSQL，生产档多副本共享、可查询）
+    AUDIT_LOG_BACKEND: str = "memory"
+    AUDIT_LOG_PATH: Path = DATA_DIR / "audit" / "auth_audit.jsonl"
+    # memory 后端最多保留的记录数（超出丢弃最旧的，防止长时间运行内存增长）
+    AUDIT_LOG_MAX_MEMORY: int = 5000
+
+    # ===== 邮箱验证与找回密码 =====
+    # 关闭后 /auth/forgot-password 等接口返回 404；生产档默认建议关闭，配好 SMTP 后再打开
+    PASSWORD_RESET_ENABLED: bool = True
+    # 重置密码 / 邮箱验证 token 有效期（秒）；token 只存哈希、一次性消费
+    EMAIL_TOKEN_TTL_SECONDS: int = 900
+    # 发送重置/验证邮件限流（按 IP，窗口内最多次数）：防止邮件轰炸
+    EMAIL_MAX_ATTEMPTS: int = 5
+    EMAIL_WINDOW_SECONDS: int = 60
+    # backend: "console"（只写结构化日志，仅 prototype 档允许）/ "smtp"（标准库 smtplib 发送）
+    EMAIL_BACKEND: str = "console"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = "no-reply@enterprise-kb.local"
+    SMTP_STARTTLS: bool = True
+    SMTP_TIMEOUT_SECONDS: float = 10.0
 
     # ===== 企业 SSO（OIDC Authorization Code + PKCE）=====
     OIDC_ENABLED: bool = False
@@ -279,6 +309,8 @@ TIER_BACKEND_EXPECTATIONS: dict[str, dict[str, str]] = {
         "INGEST_TASK_STORE_BACKEND": "redis",
         # 账号表必须落库：内存账号表在多副本间不一致，且 prototype 档会预置演示口令。
         "USER_STORE_BACKEND": "pg",
+        # 安全审计日志必须落库：多副本下内存日志各记各的，没法统一查询/留存。
+        "AUDIT_LOG_BACKEND": "pg",
     },
     "enterprise": {
         "PARSER_BACKEND": "docling",
@@ -291,6 +323,7 @@ TIER_BACKEND_EXPECTATIONS: dict[str, dict[str, str]] = {
         "RATE_LIMIT_BACKEND": "redis",
         "INGEST_TASK_STORE_BACKEND": "redis",
         "USER_STORE_BACKEND": "pg",
+        "AUDIT_LOG_BACKEND": "pg",
     },
 }
 
@@ -308,6 +341,7 @@ BACKEND_DEPENDENCIES: dict[str, dict[str, str | None]] = {
     "OBJECT_STORE_BACKEND": {"local": None, "minio": "minio"},
     "DOCUMENT_STORE_BACKEND": {"json": None, "memory": None, "pg": "psycopg2"},
     "USER_STORE_BACKEND": {"memory": None, "pg": "psycopg2"},
+    "AUDIT_LOG_BACKEND": {"memory": None, "jsonl": None, "pg": "psycopg2"},
     # jieba 是可选增强：配了 jieba 没装包会启动自检提示，运行时仍回退 char 不崩。
     "BM25_TOKENIZER": {"char": None, "jieba": "jieba"},
 }
@@ -370,8 +404,15 @@ def validate_runtime(cfg: Settings | None = None) -> list[str]:
             problems.append("生产档禁止开启 DEMO_TOKEN_ISSUER（可伪造任意租户 admin token）")
         if not cfg.AUTH_ENABLED:
             problems.append("生产档禁止 AUTH_ENABLED=false（所有请求将落入 default 租户）")
+        # 找回密码邮件：生产档禁止只用 console（重置链接只会进日志，等于把重置权交给能看日志的人）
+        if cfg.PASSWORD_RESET_ENABLED and cfg.EMAIL_BACKEND == "console":
+            problems.append(
+                "生产档开启 PASSWORD_RESET_ENABLED 时禁止 EMAIL_BACKEND=console，"
+                "请配置 SMTP 或关闭找回密码")
+        if cfg.PASSWORD_RESET_ENABLED and cfg.EMAIL_BACKEND == "smtp" and not cfg.SMTP_HOST:
+            problems.append("EMAIL_BACKEND=smtp 但未配置 SMTP_HOST")
 
-    # ⑤ 企业 SSO（OIDC）：开启时必填项必须齐全，否则登录按钮点了也必然失败
+    # ⑥ 企业 SSO（OIDC）：开启时必填项必须齐全，否则登录按钮点了也必然失败
     if cfg.OIDC_ENABLED:
         if not cfg.OIDC_ISSUER:
             problems.append("OIDC_ENABLED=true 但未配置 OIDC_ISSUER")

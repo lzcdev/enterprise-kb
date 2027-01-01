@@ -97,6 +97,19 @@ services:
       # 账号体系：生产档（local-prod）要求落 PostgreSQL；首次部署用 scripts/create_user.py 建管理员
       USER_STORE_BACKEND: ${USER_STORE_BACKEND:-pg}
       ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-3600}
+      REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-604800}
+      # 安全审计日志：生产档启动自检要求落 PostgreSQL（多副本共享、可查询）
+      AUDIT_LOG_BACKEND: ${AUDIT_LOG_BACKEND:-pg}
+      # 找回密码 / 邮箱验证：默认关闭；配好 SMTP 后设 PASSWORD_RESET_ENABLED=true
+      # （生产档自检禁止 EMAIL_BACKEND=console，避免重置链接只落在日志里）
+      PASSWORD_RESET_ENABLED: ${PASSWORD_RESET_ENABLED:-false}
+      EMAIL_BACKEND: ${EMAIL_BACKEND:-smtp}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-no-reply@enterprise-kb.local}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
       # MFA：本地账号可自助绑定 TOTP；登录第一步通过后发 5 分钟 mfa_token，动态码/恢复码二次验证后才发 access token
       MFA_ENABLED: ${MFA_ENABLED:-true}
       MFA_ISSUER: ${MFA_ISSUER:-enterprise-kb}

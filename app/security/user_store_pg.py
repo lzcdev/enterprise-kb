@@ -26,9 +26,10 @@ _COLUMNS = (
     "username, tenant_id, password_hash, role, status, "
     "token_version, created_at, updated_at, "
     "email, auth_source, external_subject, "
-    "mfa_enabled, mfa_secret, mfa_recovery_codes, mfa_last_step"
+    "mfa_enabled, mfa_secret, mfa_recovery_codes, mfa_last_step, "
+    "email_verified"
 )
-_PLACEHOLDERS = ", ".join(["%s"] * 15)
+_PLACEHOLDERS = ", ".join(["%s"] * 16)
 
 
 class PGUserStore:
@@ -107,7 +108,8 @@ class PGUserStore:
             mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
             mfa_secret TEXT NOT NULL DEFAULT '',
             mfa_recovery_codes TEXT NOT NULL DEFAULT '[]',
-            mfa_last_step INTEGER NOT NULL DEFAULT 0
+            mfa_last_step INTEGER NOT NULL DEFAULT 0,
+            email_verified BOOLEAN NOT NULL DEFAULT FALSE
         );
         CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id);
         -- 老库升级：已有 users 表补列（幂等）
@@ -118,8 +120,11 @@ class PGUserStore:
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_secret TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_recovery_codes TEXT NOT NULL DEFAULT '[]';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_last_step INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_subject
             ON users (auth_source, external_subject) WHERE external_subject <> '';
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email
+            ON users (lower(email)) WHERE email <> '';
         """
 
         def op(conn):
@@ -151,17 +156,19 @@ class PGUserStore:
             mfa_secret=row[12] or "",
             mfa_recovery_codes=list(recovery_codes) if isinstance(recovery_codes, list) else [],
             mfa_last_step=int(row[14] or 0),
+            email_verified=bool(row[15]),
         )
 
     @staticmethod
     def _user_params(user: User) -> tuple:
-        """INSERT 用的 15 个参数，顺序与 _COLUMNS 完全一致。"""
+        """INSERT 用的 16 个参数，顺序与 _COLUMNS 完全一致。"""
         return (
             user.username, user.tenant_id, user.password_hash, user.role,
             user.status, user.token_version, user.created_at, user.updated_at,
             user.email, user.auth_source, user.external_subject,
             user.mfa_enabled, user.mfa_secret,
             json.dumps(user.mfa_recovery_codes), user.mfa_last_step,
+            user.email_verified,
         )
 
     def get(self, username: str) -> Optional[User]:
@@ -201,7 +208,7 @@ class PGUserStore:
                token_version = %s, updated_at = %s,
                email = %s, auth_source = %s, external_subject = %s,
                mfa_enabled = %s, mfa_secret = %s, mfa_recovery_codes = %s,
-               mfa_last_step = %s
+               mfa_last_step = %s, email_verified = %s
          WHERE username = %s
         """
         params = (
@@ -210,7 +217,7 @@ class PGUserStore:
             user.email, user.auth_source, user.external_subject,
             user.mfa_enabled, user.mfa_secret,
             json.dumps(user.mfa_recovery_codes), user.mfa_last_step,
-            user.username,
+            user.email_verified, user.username,
         )
 
         def op(conn):
