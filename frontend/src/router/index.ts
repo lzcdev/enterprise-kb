@@ -14,6 +14,12 @@ const routes: RouteRecordRaw[] = [
     meta: { public: true },
   },
   {
+    path: '/sso/callback',
+    name: 'sso-callback',
+    component: () => import('@/views/SsoCallbackView.vue'),
+    meta: { public: true },
+  },
+  {
     path: '/',
     component: () => import('@/layouts/MainLayout.vue'),
     redirect: '/chat',
@@ -23,6 +29,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'documents', name: 'documents', component: () => import('@/views/DocumentsView.vue'), meta: { title: '知识库管理' } },
       { path: 'tenants', name: 'tenants', component: () => import('@/views/TenantsView.vue'), meta: { title: '租户与配置' } },
       { path: 'users', name: 'users', component: () => import('@/views/UsersView.vue'), meta: { title: '账号管理' } },
+      { path: 'security', name: 'security', component: () => import('@/views/SecurityView.vue'), meta: { title: '账号安全' } },
       { path: 'evaluation', name: 'evaluation', component: () => import('@/views/EvaluationView.vue'), meta: { title: '效果看板' } },
     ],
   },

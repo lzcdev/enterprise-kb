@@ -22,11 +22,19 @@ import re
 import secrets
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Optional, Protocol, runtime_checkable
 
 from app.config import settings
 from app.observability.tracing import log_event
+from app.security.mfa import (
+    generate_recovery_codes,
+    generate_totp_secret,
+    hash_recovery_code,
+    normalize_recovery_code,
+    verify_recovery_code,
+    verify_totp,
+)
 from app.security.passwords import (
     PasswordPolicyError,
     hash_password,
@@ -60,6 +68,26 @@ class LastAdminError(UserError):
     """不能停用/降级最后一个可用管理员，否则系统会被锁死。"""
 
 
+class MfaError(UserError):
+    """MFA 状态不允许当前操作（已启用/未开始绑定/未绑定等）。"""
+
+
+class InvalidMfaCodeError(UserError):
+    """MFA 验证码错误、已过期或已被使用（对外统一这一句，避免泄露细节）。"""
+
+
+class ExternalAccountError(UserError):
+    """外部身份（SSO）账号不支持本地密码相关操作。"""
+
+
+class SsoAccountConflictError(UserError):
+    """SSO 身份映射的用户名已被本地账号占用（拒绝接管）。"""
+
+
+class SsoProvisioningDisabledError(UserError):
+    """未开启 JIT 建号且账号不存在。"""
+
+
 def normalize_username(raw: str) -> str:
     """用户名统一小写（登录不区分大小写），并校验字符集。"""
     name = (raw or "").strip().lower()
@@ -75,17 +103,27 @@ class User:
     password_hash: str
     role: str = "user"            # user / admin
     status: str = "active"        # active / disabled
-    token_version: int = 0        # 改密/重置密码后 +1，旧 token 立即失效
+    token_version: int = 0        # 改密/重置密码/MFA 变更后 +1，旧 token 立即失效
     created_at: float = 0.0
     updated_at: float = 0.0
+    email: str = ""
+    auth_source: str = "local"    # local（用户名密码） / oidc（企业 SSO）
+    external_subject: str = ""    # IdP 的 sub：SSO 用户唯一且不可变的外部标识
+    mfa_enabled: bool = False     # 是否已完成 TOTP 绑定
+    mfa_secret: str = ""          # TOTP base32 密钥；绑定中为 pending，启用后生效
+    mfa_recovery_codes: list[str] = field(default_factory=list)  # 恢复码哈希，一次性
+    mfa_last_step: int = 0        # 最近通过的 TOTP 时间步，防重放
 
     def public_dict(self) -> dict:
-        """对外展示用：绝不包含 password_hash。"""
+        """对外展示用：绝不包含 password_hash / mfa_secret / 恢复码哈希。"""
         return {
             "username": self.username,
             "tenant_id": self.tenant_id,
             "role": self.role,
             "status": self.status,
+            "email": self.email,
+            "auth_source": self.auth_source,
+            "mfa_enabled": self.mfa_enabled,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -216,6 +254,11 @@ class UserService:
         if user is None:
             verify_password(password if isinstance(password, str) else "", _dummy_hash())
             raise InvalidCredentialsError("用户名或密码错误")
+        if user.auth_source != "local":
+            # SSO 账号没有本地密码，只能走 IdP 单点登录（保持等时校验，不泄露账号来源）
+            verify_password(password if isinstance(password, str) else "", _dummy_hash())
+            log_event("login_blocked_non_local", username=name, auth_source=user.auth_source)
+            raise InvalidCredentialsError("用户名或密码错误")
 
         ok = verify_password(password if isinstance(password, str) else "", user.password_hash)
         if not ok:
@@ -284,6 +327,8 @@ class UserService:
             user = self.get(username)
             if user is None:
                 raise UserNotFoundError(f"账号不存在: {username}")
+            if user.auth_source != "local":
+                raise ExternalAccountError("外部身份（SSO）账号不支持本地密码，请由 IdP 管理")
             if user.status != "active":
                 raise InvalidCredentialsError("账号已停用")
             if not verify_password(old_password if isinstance(old_password, str) else "",
@@ -301,8 +346,179 @@ class UserService:
             user = self.get(username)
             if user is None:
                 raise UserNotFoundError(f"账号不存在: {username}")
+            if user.auth_source != "local":
+                raise ExternalAccountError("外部身份（SSO）账号不支持本地密码，请由 IdP 管理")
             user = self._apply_password(user, new_password)
         log_event("password_reset", username=user.username)
+        return user
+
+    # ---------- MFA（TOTP + 恢复码） ----------
+    def _require_local_user(self, username: str) -> User:
+        user = self.get(username)
+        if user is None:
+            raise UserNotFoundError(f"账号不存在: {username}")
+        if user.auth_source != "local":
+            raise ExternalAccountError("仅本地账号支持 MFA 绑定，SSO 账号的多因素认证由 IdP 负责")
+        return user
+
+    def begin_mfa_setup(self, username: str) -> tuple[User, str]:
+        """生成 pending TOTP 密钥（mfa_enabled 仍为 False，验证通过才生效）。"""
+        with self._lock:
+            user = self._require_local_user(username)
+            if user.mfa_enabled:
+                raise MfaError("已启用 MFA，如需更换验证器请先关闭再重新绑定")
+            secret = generate_totp_secret()
+            user.mfa_secret = secret
+            user.mfa_recovery_codes = []
+            user.mfa_last_step = 0
+            user.updated_at = time.time()
+            self._store.update(user)
+        log_event("mfa_setup_started", username=user.username)
+        return user, secret
+
+    def enable_mfa(self, username: str, code: str) -> tuple[User, list[str]]:
+        """用一次正确的动态码确认持有验证器后正式启用，并签发一次性恢复码。
+
+        启用会 token_version+1：旧 token 全部失效，API 层返回新 token 给当前会话。
+        """
+        with self._lock:
+            user = self._require_local_user(username)
+            if user.mfa_enabled:
+                raise MfaError("已启用 MFA")
+            if not user.mfa_secret:
+                raise MfaError("请先获取 MFA 绑定密钥")
+            ok, step = verify_totp(user.mfa_secret, code)
+            if not ok:
+                raise InvalidMfaCodeError("验证码不正确或已过期")
+            codes = generate_recovery_codes()
+            user.mfa_recovery_codes = [hash_recovery_code(c) for c in codes]
+            user.mfa_enabled = True
+            user.mfa_last_step = step
+            user.token_version += 1
+            user.updated_at = time.time()
+            self._store.update(user)
+        log_event("mfa_enabled", username=user.username, recovery_codes=len(codes))
+        return user, codes
+
+    def verify_mfa(self, username: str, code: str) -> User:
+        """校验二次验证码：TOTP（同时间步只能成功一次）或一次性恢复码。
+
+        失败一律抛 InvalidMfaCodeError（不区分原因，避免泄露账号状态）。
+        """
+        with self._lock:
+            user = self.get(username)
+            if user is None or user.status != "active":
+                raise InvalidMfaCodeError("验证码不正确或已过期")
+            if not user.mfa_enabled or not user.mfa_secret:
+                raise MfaError("该账号未启用 MFA")
+            text = str(code or "").strip()
+            if len(text) == 6 and text.isdigit():
+                ok, step = verify_totp(user.mfa_secret, text)
+                # 严格大于上次成功步长：防止有效期内同一动态码被重放
+                if ok and step > user.mfa_last_step:
+                    user.mfa_last_step = step
+                    user.updated_at = time.time()
+                    self._store.update(user)
+                    log_event("mfa_verified", username=user.username, method="totp")
+                    return user
+                raise InvalidMfaCodeError("验证码不正确或已过期")
+            normalized = normalize_recovery_code(text)
+            for idx, stored in enumerate(user.mfa_recovery_codes):
+                if verify_recovery_code(normalized, stored):
+                    user.mfa_recovery_codes = (
+                        user.mfa_recovery_codes[:idx] + user.mfa_recovery_codes[idx + 1:])
+                    user.updated_at = time.time()
+                    self._store.update(user)
+                    log_event("mfa_verified", username=user.username, method="recovery",
+                              remaining=len(user.mfa_recovery_codes))
+                    return user
+            raise InvalidMfaCodeError("验证码不正确或已过期")
+
+    def disable_mfa(self, username: str, password: str, code: str) -> User:
+        """关闭 MFA：必须同时验证密码 + 当前动态码/恢复码，并让旧 token 失效。"""
+        with self._lock:
+            user = self._require_local_user(username)
+            if not user.mfa_enabled:
+                raise MfaError("该账号未启用 MFA")
+            if not verify_password(password if isinstance(password, str) else "",
+                                    user.password_hash):
+                raise InvalidCredentialsError("密码不正确")
+            self.verify_mfa(username, code)
+            user = self._require_local_user(username)
+            user.mfa_enabled = False
+            user.mfa_secret = ""
+            user.mfa_recovery_codes = []
+            user.mfa_last_step = 0
+            user.token_version += 1
+            user.updated_at = time.time()
+            self._store.update(user)
+        log_event("mfa_disabled", username=user.username)
+        return user
+
+    def reset_mfa(self, username: str) -> User:
+        """管理员重置 MFA 绑定：丢失验证器且恢复码也丢失时的兜底。"""
+        with self._lock:
+            user = self.get(username)
+            if user is None:
+                raise UserNotFoundError(f"账号不存在: {username}")
+            user.mfa_enabled = False
+            user.mfa_secret = ""
+            user.mfa_recovery_codes = []
+            user.mfa_last_step = 0
+            user.token_version += 1
+            user.updated_at = time.time()
+            self._store.update(user)
+        log_event("mfa_reset_by_admin", username=user.username)
+        return user
+
+    # ---------- SSO（OIDC）账号映射 ----------
+    def _find_sso_user(self, auth_source: str, subject: str) -> Optional[User]:
+        # 账号规模小，线性扫描足够；生产量级可在 PG 上加 (auth_source, external_subject) 唯一索引
+        for u in self._store.list_all():
+            if u.auth_source == auth_source and u.external_subject == subject:
+                return u
+        return None
+
+    def get_or_create_sso_user(self, *, auth_source: str, subject: str, username: str,
+                               email: str = "", tenant_id: str = "default") -> User:
+        """按 IdP 的 sub 找到或创建本地账号（JIT provisioning）。
+
+        安全边界：
+        - 同一 IdP 用户由不可变的 sub 识别，modified username/email 不会变成新账号；
+        - 同名本地（local）账号已存在时拒绝，不允许 SSO 直接接管已有本地账号；
+        - 新账号 role=user、归属配置的默认租户，密码哈希置 "!"（不可密码登录）。
+        """
+        if auth_source != "oidc":
+            raise ValueError("auth_source 仅支持 oidc")
+        with self._lock:
+            existing = self._find_sso_user(auth_source, subject)
+            if existing is not None:
+                if existing.status != "active":
+                    raise UserError("账号已停用")
+                if email and existing.email != email:
+                    existing.email = email
+                    existing.updated_at = time.time()
+                    self._store.update(existing)
+                return existing
+
+            name = normalize_username(username)
+            if self._store.get(name) is not None:
+                raise SsoAccountConflictError(
+                    f"用户名 {name!r} 已被占用，无法自动创建 SSO 账号，请联系管理员")
+            if not settings.OIDC_AUTO_PROVISION:
+                raise SsoProvisioningDisabledError(
+                    f"账号不存在且未开启自动建号，请联系管理员创建账号: {name}")
+            self._require_tenant(tenant_id)
+            now = time.time()
+            user = User(
+                username=name, tenant_id=tenant_id, password_hash="!",
+                role="user", status="active", token_version=0,
+                created_at=now, updated_at=now, email=email,
+                auth_source="oidc", external_subject=subject,
+            )
+            self._store.create(user)
+        log_event("sso_user_provisioned", username=user.username,
+                  tenant_id=user.tenant_id, auth_source=auth_source)
         return user
 
 

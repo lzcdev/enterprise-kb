@@ -59,6 +59,7 @@ class TokenPayload:
     role: str = "user"   # user / admin，管理接口要用
     username: str = ""
     token_version: int = 0
+    purpose: str = "access"   # access（访问 API）/ mfa（只用于完成二次验证的短期挑战凭证）
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -76,7 +77,7 @@ def _b64url_decode(text: str) -> bytes:
 
 def issue_token(tenant_id: str, *, role: str = "user",
                 username: str = "", token_version: int = 0,
-                ttl: Optional[int] = None,
+                ttl: Optional[int] = None, purpose: str = "access",
                 secret: str = SECRET_KEY) -> str:
     """签发 JWT（服务端调用，登录成功后发凭证）。
 
@@ -102,6 +103,9 @@ def issue_token(tenant_id: str, *, role: str = "user",
     if username:
         payload["sub"] = username
         payload["tv"] = token_version
+    if purpose != "access":
+        # MFA 挑战凭证带 purpose=mfa：API 鉴权只认 access，拿它访问业务接口一律 401
+        payload["purpose"] = purpose
     h = _b64url_encode(json.dumps(header, separators=(",", ":")).encode())
     p = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode())
     signing_input = f"{h}.{p}".encode()
@@ -157,10 +161,15 @@ def verify_token(token: str, *, secret: str = SECRET_KEY) -> TokenPayload:
     if not tenant_id:
         raise TokenError("token 缺少 tenant_id")
 
+    purpose = str(payload.get("purpose") or "access")
+    if purpose not in ("access", "mfa"):
+        raise TokenError("不支持的 token 类型")
+
     return TokenPayload(
         tenant_id=tenant_id,
         exp=exp,
         role=payload.get("role", "user"),
         username=payload.get("sub", "") or "",
         token_version=int(payload.get("tv", 0) or 0),
+        purpose=purpose,
     )

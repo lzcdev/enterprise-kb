@@ -152,3 +152,28 @@ def _reset_login_limiter() -> None:
     """仅供测试：清空登录限流器单例。"""
     global _login_limiter
     _login_limiter = None
+
+
+# MFA 二次验证限流：6 位数字码只有 100 万种，没有限流等于允许线上枚举。
+# 按 IP + 用户名分桶，默认 5 次/分钟；独立于登录限流，避免正常用户改密后验证被误伤。
+_mfa_limiter: RateLimiter | None = None
+
+
+def get_mfa_limiter() -> RateLimiter:
+    global _mfa_limiter
+    if _mfa_limiter is None:
+        max_calls = settings.MFA_MAX_ATTEMPTS
+        window = settings.MFA_WINDOW_SECONDS
+        if settings.RATE_LIMIT_BACKEND == "redis":
+            _mfa_limiter = RedisWindowLimiter(max_calls=max_calls, window_seconds=window)
+        elif settings.RATE_LIMIT_BACKEND == "memory":
+            _mfa_limiter = SlidingWindowLimiter(max_calls=max_calls, window_seconds=window)
+        else:
+            raise ValueError(f"未知 RATE_LIMIT_BACKEND: {settings.RATE_LIMIT_BACKEND}")
+    return _mfa_limiter
+
+
+def _reset_mfa_limiter() -> None:
+    """仅供测试：清空 MFA 限流器单例。"""
+    global _mfa_limiter
+    _mfa_limiter = None
