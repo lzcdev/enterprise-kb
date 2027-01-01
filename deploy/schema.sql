@@ -36,16 +36,33 @@ ON CONFLICT (tenant_id) DO NOTHING;
 -- 密码只存 PBKDF2 哈希；token_version 在改密/重置密码时 +1，让旧 JWT 立即失效。
 -- 不预置任何账号：首次部署用 scripts/create_user.py 创建管理员。
 CREATE TABLE IF NOT EXISTS users (
-    username       TEXT PRIMARY KEY,
-    tenant_id      TEXT NOT NULL,
-    password_hash  TEXT NOT NULL,
-    role           TEXT NOT NULL DEFAULT 'user',      -- user / admin
-    status         TEXT NOT NULL DEFAULT 'active',    -- active / disabled
-    token_version  INTEGER NOT NULL DEFAULT 0,
-    created_at     DOUBLE PRECISION NOT NULL DEFAULT 0,
-    updated_at     DOUBLE PRECISION NOT NULL DEFAULT 0
+    username           TEXT PRIMARY KEY,
+    tenant_id          TEXT NOT NULL,
+    password_hash      TEXT NOT NULL,                 -- SSO 账号为 '!'（不可密码登录）
+    role               TEXT NOT NULL DEFAULT 'user',  -- user / admin
+    status             TEXT NOT NULL DEFAULT 'active',-- active / disabled
+    token_version      INTEGER NOT NULL DEFAULT 0,
+    created_at         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    updated_at         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    email              TEXT NOT NULL DEFAULT '',
+    auth_source        TEXT NOT NULL DEFAULT 'local', -- local（账号密码） / oidc（SSO）
+    external_subject   TEXT NOT NULL DEFAULT '',      -- IdP 的 sub（SSO 账号唯一稳定标识）
+    mfa_enabled        BOOLEAN NOT NULL DEFAULT FALSE,-- 是否已绑定 TOTP
+    mfa_secret         TEXT NOT NULL DEFAULT '',      -- TOTP base32 密钥（生产建议字段级加密/KMS）
+    mfa_recovery_codes TEXT NOT NULL DEFAULT '[]',    -- 恢复码哈希 JSON 数组（一次性）
+    mfa_last_step      INTEGER NOT NULL DEFAULT 0     -- 最近通过的 TOTP 时间步，防重放
 );
 CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id);
+-- 老库升级：补 MFA / SSO 字段（幂等）
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_source TEXT NOT NULL DEFAULT 'local';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS external_subject TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_secret TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_recovery_codes TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_last_step INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_subject
+    ON users (auth_source, external_subject) WHERE external_subject <> '';
 
 -- 文档元数据（DOCUMENT_STORE_BACKEND=pg 时使用）。
 -- 与原文(MinIO)、向量(Milvus)分离：关系库只管元数据 + 建库状态，各司其职。

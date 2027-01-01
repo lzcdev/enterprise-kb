@@ -6,7 +6,7 @@
 > **状态更新（2026-12-26，P0 可运行性补齐已合并）**：P0/P1/P2/P3 与 W0–W3 的工程改造均已合入 `main`；
 > PR #14 补齐生产后端依赖清单，PR #15 修复 readiness 按启用后端探测对应 DSN、异步建库任务状态可切 Redis 多副本共享。
 > 本文保留原始诊断与清单，并逐项标注完成状态。真正未落地的是**真集群联调 / 配置中心 / 监控告警**，
-> 不是代码骨架。验证基线：`284 passed / 6 skipped`，`verify_local.py` 7/7。
+> 不是代码骨架。验证基线：`306 passed / 6 skipped`，`verify_local.py` 7/7。
 
 ---
 
@@ -54,16 +54,18 @@
 
 ### P0：不补不能上线（✅ 已完成，PR #6）
 
-**① 身份与安全（✅ 账号密码体系已补齐）**
+**① 身份与安全（✅ 账号密码 + MFA + 企业 SSO 已补齐）**
 - ✅ 账号密码登录：`users` 表（PG）或内存演示账号（prototype）；PBKDF2-HMAC-SHA256 加盐哈希（默认 60 万次迭代，常量时间校验），`/auth/login`、`/auth/me`、`/auth/change-password`
-- ✅ 管理员账号管理：`/users` 创建/列表、停用/启用、切换角色、重置密码；禁止停用/降级当前登录账号与最后一个可用管理员（防自锁）
-- ✅ 旧 token 立即失效：JWT 带 `sub` + `tv`，鉴权时回查账号状态与 `token_version`；停用、改密、重置密码后旧 token 下一次请求即 401
+- ✅ 管理员账号管理：`/users` 创建/列表、停用/启用、切换角色、重置密码、重置 MFA；禁止停用/降级当前登录账号与最后一个可用管理员（防自锁）
+- ✅ MFA（TOTP + 恢复码）：本地账号可自助绑定（`/auth/mfa/setup` → `/auth/mfa/enable`），登录第一步只发 5 分钟 `mfa_token`（purpose=mfa，不能访问业务接口），`/auth/mfa/verify` 提交 6 位动态码或一次性恢复码才换 access token；同时间步防重放、恢复码只存哈希且用一次即作废、二次验证按 IP + 用户名限流（默认 5 次/分钟）；关闭需密码 + 验证码双重确认；启用/关闭/管理员重置都会让旧 token 失效
+- ✅ 企业 SSO（OIDC Authorization Code + PKCE）：`/auth/sso/login` → IdP → `/auth/sso/callback`；state 是自包含 HMAC 签名串（带 nonce 与 PKCE verifier，无服务端会话存储），id_token 只接受 RS256 并以 JWKS 验签，校验 iss / aud / exp / nonce；回调后发一次性 ticket 302 回前端 `/sso/callback` 再换 token（access_token 不出现在 URL）；首次登录按 `sub` JIT 建号（role=user），同名本地账号拒绝接管；停用账号/租户拒绝登录；SSO 账号的 MFA 由 IdP 负责
+- ✅ 旧 token 立即失效：JWT 带 `sub` + `tv`，鉴权时回查账号状态与 `token_version`；停用、改密、重置密码、MFA 变更后旧 token 下一次请求即 401
 - ✅ 登录防护：失败统一文案（不泄露账号是否存在）、账号不存在时做 dummy 哈希等时校验、按 IP + 用户名的失败限流（生产走 Redis）
 - ✅ JWT 鉴权，租户身份从 token 解析（见 1.3），body 里的 tenant_id 被忽略
 - ✅ per-tenant 限流（Redis 共享配额）：防止单租户打爆 LLM 配额
 - ✅ 输入校验：问题长度上限、prompt injection 标记与拒绝
-- 🟡 密钥管理：`LLM_API_KEY` / `JWT_SECRET` 走环境变量，生产建议接 Secret Manager（代码不绑定具体 vault）
-- ⬜ 企业身份扩展：SSO/OIDC/LDAP、MFA、refresh token、找回密码、独立审计日志（账号事件目前写结构化日志）
+- 🟡 密钥管理：`LLM_API_KEY` / `JWT_SECRET` / `OIDC_CLIENT_SECRET` 走环境变量，生产建议接 Secret Manager（代码不绑定具体 vault）；MFA 的 TOTP 密钥目前存 `users.mfa_secret` 字段，生产建议做字段级加密
+- ⬜ 企业身份扩展剩余：refresh token、找回密码 / 邮件验证、LDAP / SCIM 同步、独立审计日志存储（账号事件目前写结构化日志）
 
 **② 数据持久化（✅ 主体，PR #10）**
 - ✅ 租户配置落 PostgreSQL；文档元数据走 `DocumentStore`（PG 实现），原文走 `ObjectStore`（MinIO 实现）

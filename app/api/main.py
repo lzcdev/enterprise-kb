@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -32,11 +32,26 @@ from app.services.ingest_tasks import IngestPipeline
 from app.observability.tracing import get_trace_id, log_event, new_trace_id
 from app.rag_service import RAGService
 from app.security.auth import TokenError, TokenPayload, issue_token, verify_token
+from app.security.mfa import DIGITS, PERIOD_SECONDS, provisioning_uri
+from app.security.oidc import (
+    OIDCError,
+    OIDCStateError,
+    build_oidc_client,
+    create_sso_state,
+    get_sso_ticket_store,
+    pkce_challenge,
+    verify_sso_state,
+)
 from app.security.passwords import PasswordPolicyError
-from app.security.ratelimit import get_limiter, get_login_limiter
+from app.security.ratelimit import get_limiter, get_login_limiter, get_mfa_limiter
 from app.security.users import (
+    ExternalAccountError,
     InvalidCredentialsError,
+    InvalidMfaCodeError,
     LastAdminError,
+    MfaError,
+    SsoAccountConflictError,
+    SsoProvisioningDisabledError,
     UserError,
     UserExistsError,
     UserNotFoundError,
@@ -214,6 +229,11 @@ def get_current_tenant(authorization: Optional[str] = Header(None)) -> TokenPayl
         raise HTTPException(status_code=401, detail=str(exc),
                             headers={"WWW-Authenticate": "Bearer"}) from exc
 
+    # MFA 挑战凭证（purpose=mfa）只能去 /auth/mfa/verify 换 access token，不能直接访问业务接口
+    if payload.purpose != "access":
+        raise HTTPException(status_code=401, detail="token 类型不允许访问该接口",
+                            headers={"WWW-Authenticate": "Bearer"})
+
     # 账号密码登录签发的 token 带 sub：每次请求回查账号表，确认账号仍 active
     # 且 token_version 未变（改密/重置密码/停用后旧 token 立即失效），并以库里的
     # tenant_id/role 为准（管理员改角色也立即生效）。演示/历史 token 没有 sub，保持原样。
@@ -307,6 +327,22 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _issue_session(user) -> dict:
+    """登录成功后的统一响应体：本地 access token 身份全部来自账号记录。"""
+    token = issue_token(
+        user.tenant_id, role=user.role, username=user.username,
+        token_version=user.token_version,
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": settings.ACCESS_TOKEN_TTL_SECONDS,
+        "username": user.username,
+        "tenant_id": user.tenant_id,
+        "role": user.role,
+    }
+
+
 @app.post("/auth/login")
 def login(req: LoginRequest, request: Request):
     """账号密码登录：校验通过后签发带账号身份的 JWT。
@@ -332,30 +368,73 @@ def login(req: LoginRequest, request: Request):
         ) from exc
 
     _service.registry.require_active(user.tenant_id)
-    token = issue_token(
-        user.tenant_id, role=user.role, username=user.username,
-        token_version=user.token_version,
-    )
+    if user.mfa_enabled:
+        # 第一阶段只发短期 mfa_token（purpose=mfa）：没有 access token，完成二次验证后才签发
+        mfa_token = issue_token(
+            user.tenant_id, role=user.role, username=user.username,
+            token_version=user.token_version, purpose="mfa",
+            ttl=settings.MFA_CHALLENGE_TTL_SECONDS,
+        )
+        log_event("login_mfa_challenge", username=user.username, tenant_id=user.tenant_id)
+        return {"mfa_required": True, "mfa_token": mfa_token}
     log_event("login_success", username=user.username,
               tenant_id=user.tenant_id, role=user.role)
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "expires_in": settings.ACCESS_TOKEN_TTL_SECONDS,
-        "username": user.username,
-        "tenant_id": user.tenant_id,
-        "role": user.role,
-    }
+    return _issue_session(user)
+
+
+class MfaVerifyRequest(BaseModel):
+    mfa_token: str
+    code: str
+
+
+@app.post("/auth/mfa/verify")
+def verify_mfa_login(req: MfaVerifyRequest, request: Request):
+    """登录第二步：用 mfa_token + 动态码（或恢复码）换取 access token。
+
+    - mfa_token 必须 purpose=mfa 且签名/过期校验通过；
+    - 回查账号状态与 token_version：账号停用或期间改密，旧 mfa_token 立即失效；
+    - 限流按 IP + 用户名，挡住 6 位数字码的在线穷举；
+    - 校验失败统一文案，不区分"码过期/重放/恢复码无效"。
+    """
+    try:
+        payload = verify_token(req.mfa_token)
+    except TokenError as exc:
+        raise HTTPException(status_code=401, detail="mfa_token 无效或已过期",
+                            headers={"WWW-Authenticate": "Bearer"}) from exc
+    if payload.purpose != "mfa" or not payload.username:
+        raise HTTPException(status_code=401, detail="mfa_token 无效或已过期",
+                            headers={"WWW-Authenticate": "Bearer"})
+    ip = _client_ip(request)
+    if not get_mfa_limiter().allow(f"{ip}:{payload.username}"):
+        log_event("mfa_rate_limited", username=payload.username, ip=ip)
+        raise HTTPException(status_code=429, detail="验证尝试过于频繁，请稍后再试")
+    service = get_user_service()
+    user = service.get(payload.username)
+    if (user is None or user.status != "active"
+            or user.token_version != payload.token_version):
+        raise HTTPException(status_code=401, detail="mfa_token 无效或已过期",
+                            headers={"WWW-Authenticate": "Bearer"})
+    try:
+        user = service.verify_mfa(payload.username, req.code)
+    except (InvalidMfaCodeError, MfaError) as exc:
+        log_event("mfa_failed", username=payload.username, ip=ip)
+        raise HTTPException(status_code=401, detail="验证码不正确或已过期") from exc
+    _service.registry.require_active(user.tenant_id)
+    log_event("mfa_login_success", username=user.username, tenant_id=user.tenant_id)
+    return _issue_session(user)
 
 
 @app.get("/auth/me")
 def auth_me(identity: TokenPayload = Depends(get_current_tenant)):
     """当前登录身份（前端刷新页面后可据此校验 token 是否仍有效）。"""
+    user = get_user_service().get(identity.username) if identity.username else None
     return {
         "username": identity.username,
         "tenant_id": identity.tenant_id,
         "role": identity.role,
         "exp": identity.exp,
+        "mfa_enabled": bool(user.mfa_enabled) if user else False,
+        "auth_source": user.auth_source if user else "",
     }
 
 
@@ -375,6 +454,8 @@ def change_password(req: ChangePasswordRequest,
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PasswordPolicyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ExternalAccountError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except UserNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     token = issue_token(
@@ -387,6 +468,176 @@ def change_password(req: ChangePasswordRequest,
         "token_type": "bearer",
         "expires_in": settings.ACCESS_TOKEN_TTL_SECONDS,
     }
+
+
+# ===== MFA 管理（自助绑定 / 启用 / 关闭）=====
+class MfaEnableRequest(BaseModel):
+    code: str
+
+
+class MfaDisableRequest(BaseModel):
+    password: str
+    code: str
+
+
+def _require_account(identity: TokenPayload) -> str:
+    if not identity.username:
+        raise HTTPException(status_code=400, detail="当前 token 未绑定账号")
+    return identity.username
+
+
+@app.post("/auth/mfa/setup")
+def mfa_setup(identity: TokenPayload = Depends(get_current_tenant)):
+    """第一步：生成待验证的 TOTP 密钥与 otpauth URI（此时尚未启用）。
+
+    密钥只在这次响应里返回并写入账号的 pending 字段；未完成 enable 前登录不受影响。
+    """
+    if not settings.MFA_ENABLED:
+        raise HTTPException(status_code=404, detail="未开启 MFA")
+    username = _require_account(identity)
+    try:
+        user, secret = get_user_service().begin_mfa_setup(username)
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (MfaError, ExternalAccountError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "secret": secret,
+        "otpauth_uri": provisioning_uri(secret, user.username, issuer=settings.MFA_ISSUER),
+        "issuer": settings.MFA_ISSUER,
+        "digits": DIGITS,
+        "period": PERIOD_SECONDS,
+    }
+
+
+@app.post("/auth/mfa/enable")
+def mfa_enable(req: MfaEnableRequest,
+               identity: TokenPayload = Depends(get_current_tenant)):
+    """第二步：提交验证器当前的 6 位码确认绑定；成功后一次性返回恢复码。
+
+    启用会让 token_version+1（旧 token 失效），响应里带新 access_token 供当前会话替换。
+    """
+    if not settings.MFA_ENABLED:
+        raise HTTPException(status_code=404, detail="未开启 MFA")
+    username = _require_account(identity)
+    try:
+        user, recovery_codes = get_user_service().enable_mfa(username, req.code)
+    except InvalidMfaCodeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (MfaError, ExternalAccountError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "recovery_codes": recovery_codes, **_issue_session(user)}
+
+
+@app.post("/auth/mfa/disable")
+def mfa_disable(req: MfaDisableRequest,
+                identity: TokenPayload = Depends(get_current_tenant)):
+    """关闭 MFA：需要当前密码 + 动态码（或恢复码）双重确认，防止会话被劫持后直接解绑。"""
+    username = _require_account(identity)
+    try:
+        user = get_user_service().disable_mfa(username, req.password, req.code)
+    except (InvalidCredentialsError, InvalidMfaCodeError, MfaError,
+            ExternalAccountError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, **_issue_session(user)}
+
+
+# ===== 企业 SSO（OIDC Authorization Code + PKCE）=====
+class SsoExchangeRequest(BaseModel):
+    ticket: str
+
+
+def _sso_error_redirect(code: str) -> RedirectResponse:
+    base = settings.FRONTEND_BASE_URL.rstrip("/")
+    return RedirectResponse(f"{base}/login?sso_error={code}", status_code=302)
+
+
+@app.get("/auth/sso/config")
+def sso_config():
+    """登录页用：是否启用 SSO 与按钮文案。公开接口，不泄露 IdP 细节。"""
+    return {"enabled": bool(settings.OIDC_ENABLED),
+            "provider": settings.OIDC_PROVIDER_NAME}
+
+
+@app.get("/auth/sso/login")
+def sso_login(next: str = "/chat"):
+    """发起 SSO：生成签名 state / nonce / PKCE，302 跳转到 IdP 授权页。"""
+    if not settings.OIDC_ENABLED:
+        raise HTTPException(status_code=404, detail="未启用 SSO")
+    client = build_oidc_client()
+    state, payload = create_sso_state(next)
+    url = client.authorization_url(
+        state=state,
+        nonce=payload["nonce"],
+        code_challenge=pkce_challenge(payload["verifier"]),
+    )
+    log_event("sso_login_started", issuer=client.issuer)
+    return RedirectResponse(url, status_code=302)
+
+
+@app.get("/auth/sso/callback")
+def sso_callback(code: str = "", state: str = "", error: str = ""):
+    """IdP 回调：校验 state → 换 token → 验 id_token → 映射/创建本地账号 → 一次性 ticket。
+
+    任何失败都 302 回前端登录页并带 sso_error 错误码（具体原因只写服务端日志）。
+    """
+    if not settings.OIDC_ENABLED:
+        raise HTTPException(status_code=404, detail="未启用 SSO")
+    if error:
+        log_event("sso_callback_error", provider_error=error[:80])
+        return _sso_error_redirect("provider_denied")
+    try:
+        payload = verify_sso_state(state)
+    except OIDCStateError as exc:
+        log_event("sso_state_invalid", error=str(exc))
+        return _sso_error_redirect("invalid_state")
+    if not code:
+        return _sso_error_redirect("missing_code")
+
+    client = build_oidc_client()
+    try:
+        tokens = client.exchange_code(code, payload["verifier"])
+        claims = client.validate_id_token(tokens["id_token"], nonce=payload["nonce"])
+    except OIDCError as exc:
+        log_event("sso_token_failed", error=str(exc))
+        return _sso_error_redirect("token_failed")
+
+    try:
+        user = get_user_service().get_or_create_sso_user(
+            auth_source="oidc", subject=claims.sub, username=claims.username,
+            email=claims.email, tenant_id=settings.OIDC_DEFAULT_TENANT,
+        )
+        _service.registry.require_active(user.tenant_id)
+    except (SsoAccountConflictError, SsoProvisioningDisabledError) as exc:
+        log_event("sso_provision_rejected", error=str(exc))
+        return _sso_error_redirect("account_conflict")
+    except (UserError, TenantNotFoundError, TenantSuspendedError) as exc:
+        log_event("sso_account_rejected", error=str(exc))
+        return _sso_error_redirect("account_disabled")
+    except ValueError:
+        log_event("sso_account_rejected", error="invalid username from claims")
+        return _sso_error_redirect("account_conflict")
+    if user.status != "active":
+        return _sso_error_redirect("account_disabled")
+
+    session = _issue_session(user)
+    ticket = get_sso_ticket_store().issue({**session, "next": payload.get("next", "/chat")})
+    log_event("sso_login_success", username=user.username, tenant_id=user.tenant_id)
+    base = settings.FRONTEND_BASE_URL.rstrip("/")
+    return RedirectResponse(f"{base}/sso/callback?ticket={ticket}", status_code=302)
+
+
+@app.post("/auth/sso/exchange")
+def sso_exchange(req: SsoExchangeRequest):
+    """前端用一次性 ticket 换 access token（ticket 短期有效、用一次即作废）。"""
+    data = get_sso_ticket_store().consume(req.ticket)
+    if data is None:
+        raise HTTPException(status_code=400, detail="ticket 无效或已过期，请重新登录")
+    return data
 
 
 # ===== 账号管理（管理员）=====
@@ -441,6 +692,20 @@ def reset_password(username: str, req: ResetPasswordRequest,
     except UserNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"ok": True, "username": user.username}
+
+
+@app.post("/users/{username}/reset-mfa")
+def reset_user_mfa(username: str,
+                   identity: TokenPayload = Depends(require_admin)):
+    """管理员重置某账号的 MFA 绑定（用户丢失验证器且恢复码用完时的兜底）。
+
+    会清空 TOTP 密钥与恢复码并 token_version+1，使该账号所有旧 token 失效。
+    """
+    try:
+        user = get_user_service().reset_mfa(username)
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "username": user.username, "mfa_enabled": user.mfa_enabled}
 
 
 @app.get("/health")

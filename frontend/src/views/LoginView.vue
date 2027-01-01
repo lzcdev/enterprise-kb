@@ -40,11 +40,13 @@
     <div class="form-panel">
       <div class="form-card">
         <div class="form-heading">
-          <h2>欢迎回来</h2>
-          <p>使用账号密码登录企业知识库控制台</p>
+          <h2>{{ mfaStep ? '两步验证' : '欢迎回来' }}</h2>
+          <p v-if="!mfaStep">使用账号密码登录企业知识库控制台</p>
+          <p v-else>账号已开启 MFA，请输入验证器中的 6 位动态码，或使用一次性恢复码</p>
         </div>
 
-        <el-form label-position="top" @submit.prevent="handleLogin">
+        <!-- 第一步：账号密码 -->
+        <el-form v-if="!mfaStep" label-position="top" @submit.prevent="handleLogin">
           <el-form-item label="用户名">
             <el-input
               v-model="username" size="large" placeholder="请输入用户名"
@@ -71,6 +73,29 @@
           >
             登录控制台 <el-icon><ArrowRight /></el-icon>
           </el-button>
+          <template v-if="ssoEnabled">
+            <div class="divider"><span>或</span></div>
+            <el-button size="large" class="sso-btn" @click="handleSsoLogin">
+              <el-icon><Key /></el-icon> {{ ssoLabel }}
+            </el-button>
+          </template>
+        </el-form>
+
+        <!-- 第二步：MFA 验证（动态码或恢复码） -->
+        <el-form v-else label-position="top" @submit.prevent="submitMfa">
+          <el-form-item label="验证码">
+            <el-input
+              v-model="mfaCode" size="large" placeholder="6 位动态码或恢复码"
+              autocomplete="one-time-code" :prefix-icon="Lock"
+            />
+          </el-form-item>
+          <el-button
+            type="primary" size="large" class="submit-btn"
+            :loading="loading" native-type="submit"
+          >
+            验证并登录 <el-icon><ArrowRight /></el-icon>
+          </el-button>
+          <el-button link class="back-link" @click="resetMfaStep">返回重新输入账号密码</el-button>
         </el-form>
         <div class="form-footer">演示项目 · 企业级多租户 RAG 实践</div>
       </div>
@@ -79,12 +104,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ChatDotRound, FolderOpened, DataAnalysis, OfficeBuilding, User, Lock, ArrowRight } from '@element-plus/icons-vue'
+import {
+  ChatDotRound, FolderOpened, DataAnalysis, OfficeBuilding,
+  User, Lock, ArrowRight, Key,
+} from '@element-plus/icons-vue'
+import http, { errorMessage } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
-import { errorMessage } from '@/api/client'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -92,6 +120,37 @@ const route = useRoute()
 const username = ref('')
 const password = ref('')
 const loading = ref(false)
+const mfaStep = ref(false)
+const mfaToken = ref('')
+const mfaCode = ref('')
+const ssoEnabled = ref(false)
+const ssoLabel = ref('企业 SSO 登录')
+
+const apiBase = import.meta.env.VITE_API_BASE || '/api'
+
+const redirect = computed(() => {
+  const raw = route.query.redirect
+  return typeof raw === 'string' && raw.startsWith('/') && !raw.startsWith('//') ? raw : '/chat'
+})
+
+const ssoLoginHref = computed(
+  () => `${apiBase}/auth/sso/login?next=${encodeURIComponent(redirect.value)}`,
+)
+
+const ssoErrors: Record<string, string> = {
+  provider_denied: 'IdP 授权被拒绝或已取消',
+  invalid_state: 'SSO 登录状态校验失败，请重新发起登录',
+  missing_code: 'IdP 未返回授权码',
+  token_failed: 'SSO 身份校验未通过',
+  account_conflict: 'SSO 账号映射冲突，请联系管理员',
+  account_disabled: '账号或租户不可用，请联系管理员',
+  exchange_failed: 'SSO 登录凭证已失效，请重新发起登录',
+}
+
+function finishLogin() {
+  router.push(redirect.value)
+  ElMessage.success(`已登录：${auth.username}（${auth.tenantId}）`)
+}
 
 async function handleLogin() {
   if (!username.value.trim() || !password.value) {
@@ -100,17 +159,66 @@ async function handleLogin() {
   }
   loading.value = true
   try {
-    await auth.login(username.value.trim(), password.value)
+    const result = await auth.login(username.value.trim(), password.value)
     password.value = ''
-    const redirect = (route.query.redirect as string) || '/chat'
-    router.push(redirect)
-    ElMessage.success(`已登录：${auth.username}（${auth.tenantId}）`)
+    if (result.mfaRequired) {
+      mfaToken.value = result.mfaToken || ''
+      mfaCode.value = ''
+      mfaStep.value = true
+      ElMessage.info('该账号已开启两步验证，请输入动态码')
+      return
+    }
+    finishLogin()
   } catch (e) {
     ElMessage.error(errorMessage(e))
   } finally {
     loading.value = false
   }
 }
+
+async function submitMfa() {
+  if (!mfaCode.value.trim()) {
+    ElMessage.warning('请输入验证码')
+    return
+  }
+  loading.value = true
+  try {
+    await auth.verifyMfa(mfaToken.value, mfaCode.value.trim())
+    mfaCode.value = ''
+    mfaStep.value = false
+    finishLogin()
+  } catch (e) {
+    mfaCode.value = ''
+    ElMessage.error(errorMessage(e))
+  } finally {
+    loading.value = false
+  }
+}
+
+function resetMfaStep() {
+  mfaStep.value = false
+  mfaToken.value = ''
+  mfaCode.value = ''
+}
+
+function handleSsoLogin() {
+  window.location.href = ssoLoginHref.value
+}
+
+onMounted(async () => {
+  const err = route.query.sso_error
+  if (typeof err === 'string' && err) {
+    ElMessage.error(ssoErrors[err] || 'SSO 登录失败，请重试')
+    router.replace({ path: '/login', query: route.query.redirect ? { redirect: route.query.redirect } : {} })
+  }
+  try {
+    const { data } = await http.get('/auth/sso/config')
+    ssoEnabled.value = !!data.enabled
+    if (data.provider) ssoLabel.value = `使用 ${data.provider} 登录`
+  } catch {
+    ssoEnabled.value = false
+  }
+})
 </script>
 
 <style scoped>
@@ -209,6 +317,19 @@ async function handleLogin() {
   display: flex; align-items: center; justify-content: center; gap: 8px;
 }
 .submit-btn:hover { filter: brightness(1.08); }
+.divider {
+  display: flex; align-items: center; gap: 12px;
+  margin: 18px 0 14px;
+  color: var(--kb-text-faint); font-size: 12px;
+}
+.divider::before, .divider::after {
+  content: ''; flex: 1; height: 1px; background: var(--kb-border);
+}
+.sso-btn {
+  width: 100%; height: 44px;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+}
+.back-link { margin-top: 12px; width: 100%; }
 .form-footer { text-align: center; color: var(--kb-text-faint); font-size: 11px; margin-top: 24px; }
 
 @media (max-width: 1024px) {

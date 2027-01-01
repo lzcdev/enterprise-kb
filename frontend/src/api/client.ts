@@ -23,7 +23,13 @@ http.interceptors.request.use((config) => {
 http.interceptors.response.use(
   (response) => response,
   (error: AxiosError) => {
-    if (error.response?.status === 401) {
+    // 登录/二次验证/SSO 接口的 401 是"凭证错误"的业务反馈，交给调用方展示文案；
+    // 不能全局跳登录页，否则 MFA 第二步输错动态码会被直接刷新回第一步。
+    const url = error.config?.url || ''
+    const authEndpoint = url.startsWith('/auth/login')
+      || url.startsWith('/auth/mfa/verify')
+      || url.startsWith('/auth/sso/')
+    if (error.response?.status === 401 && !authEndpoint) {
       const auth = useAuthStore()
       auth.logout()
       // 避免每个页面自己处理跳转：统一跳登录并带上来源路径

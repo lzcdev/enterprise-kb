@@ -136,6 +136,39 @@ class Settings(BaseSettings):
     # 登录失败限流（按 IP + 用户名，窗口内最多尝试次数）：防暴力破解
     LOGIN_MAX_ATTEMPTS: int = 10
     LOGIN_WINDOW_SECONDS: int = 60
+
+    # ===== MFA（TOTP 动态码 + 一次性恢复码）=====
+    # 是否允许本地账号启用 MFA；开启后账号密码校验通过只发 mfa_token（短期挑战凭证），
+    # 必须再通过 /auth/mfa/verify 提交动态码或恢复码才签发 access token。
+    MFA_ENABLED: bool = True
+    # 验证器 app 里显示的发行方名称（otpauth URI issuer）
+    MFA_ISSUER: str = "enterprise-kb"
+    # mfa_token 有效期（秒）：只够完成一次二次验证，且不能当 access token 用
+    MFA_CHALLENGE_TTL_SECONDS: int = 300
+    # 二次验证失败限流（按 IP + 用户名）：防 6 位数字码被暴力枚举
+    MFA_MAX_ATTEMPTS: int = 5
+    MFA_WINDOW_SECONDS: int = 60
+
+    # ===== 企业 SSO（OIDC Authorization Code + PKCE）=====
+    OIDC_ENABLED: bool = False
+    # 登录页 SSO 按钮文案
+    OIDC_PROVIDER_NAME: str = "企业 SSO"
+    # IdP 的 issuer（如 https://idp.example.com/realms/corp），discovery 地址为 <issuer>/.well-known/openid-configuration
+    OIDC_ISSUER: str = ""
+    OIDC_CLIENT_ID: str = ""
+    OIDC_CLIENT_SECRET: str = ""
+    # IdP 后台登记的 redirect URI，必须精确等于 <后端地址>/auth/sso/callback
+    OIDC_REDIRECT_URI: str = "http://127.0.0.1:8000/auth/sso/callback"
+    OIDC_SCOPES: str = "openid profile email"
+    # 首次 SSO 登录是否自动创建本地账号（JIT provisioning，role=user、归属 OIDC_DEFAULT_TENANT）
+    # 关闭时只允许管理员预先建好的账号通过 SSO 登录
+    OIDC_AUTO_PROVISION: bool = True
+    OIDC_DEFAULT_TENANT: str = "default"
+    OIDC_HTTP_TIMEOUT_SECONDS: float = 5.0
+    # 回调一次性 ticket 有效期（秒）：后端回调 → 302 到前端 → 前端换 access_token
+    SSO_TICKET_TTL_SECONDS: int = 60
+    # 前端地址：SSO 回调成功后重定向到这里（前端 /sso/callback 路由负责换 token）
+    FRONTEND_BASE_URL: str = "http://127.0.0.1:5173"
     # ===== 发布/切流配置 =====
     # 生产由配置中心（Nacos/Apollo）下发 ACTIVE_NAMESPACE 或写 data/release/state.json；
     # 显式设置此值优先级最高，可用于紧急人工覆盖。
@@ -337,6 +370,17 @@ def validate_runtime(cfg: Settings | None = None) -> list[str]:
             problems.append("生产档禁止开启 DEMO_TOKEN_ISSUER（可伪造任意租户 admin token）")
         if not cfg.AUTH_ENABLED:
             problems.append("生产档禁止 AUTH_ENABLED=false（所有请求将落入 default 租户）")
+
+    # ⑤ 企业 SSO（OIDC）：开启时必填项必须齐全，否则登录按钮点了也必然失败
+    if cfg.OIDC_ENABLED:
+        if not cfg.OIDC_ISSUER:
+            problems.append("OIDC_ENABLED=true 但未配置 OIDC_ISSUER")
+        elif not cfg.OIDC_ISSUER.startswith(("https://", "http://")):
+            problems.append("OIDC_ISSUER 必须是 http(s) 地址")
+        if not cfg.OIDC_CLIENT_ID:
+            problems.append("OIDC_ENABLED=true 但未配置 OIDC_CLIENT_ID")
+        if not cfg.OIDC_REDIRECT_URI:
+            problems.append("OIDC_ENABLED=true 但未配置 OIDC_REDIRECT_URI")
 
     return problems
 

@@ -34,11 +34,13 @@
 
 | 路由 | 页面 | 核心能力 |
 |---|---|---|
-| `/login` | 登录 | 账号密码登录（POST `/auth/login`）；演示账号提示（生产用管理员创建账号或接 SSO） |
+| `/login` | 登录 | 账号密码登录（POST `/auth/login`）；已绑定 MFA 的账号自动切到第二步输入 6 位动态码或恢复码（`/auth/mfa/verify`）；启用 SSO 时显示 IdP 登录按钮；演示账号提示 |
+| `/sso/callback` | SSO 回调 | 接收后端 302 传来的一次性 ticket，`POST /auth/sso/exchange` 换取 access token 后跳转回原页面 |
 | `/chat` | 问答工作台 | SSE 流式打字机、引用溯源折叠卡、有用/没用反馈、停止生成 |
 | `/documents` | 知识库管理 | 拖拽上传+进度、文档列表、chunk 数/状态、删除、概览统计 |
 | `/tenants` | 租户与配置 | 租户列表、四层配置覆盖链与来源标记（需 admin） |
-| `/users` | 账号管理 | 账号列表、新建账号（用户名/密码/租户/角色）、停用启用、切换角色、重置密码（需 admin） |
+| `/users` | 账号管理 | 账号列表（含登录方式 / MFA 状态）、新建账号、停用启用、切换角色、重置密码、重置 MFA（需 admin） |
+| `/security` | 账号安全 | 当前账号自助开启/关闭 MFA：展示 base32 密钥与 otpauth 链接、输入动态码确认绑定、一次性展示恢复码 |
 | `/evaluation` | 效果看板 | RAGAS 四指标、用户反馈有用率、最近反馈明细 |
 
 ## 三、目录结构与每层职责
@@ -106,8 +108,9 @@ cd frontend && npm install && npm run dev
 ## 六、安全边界（诚实说明）
 
 - 前端路由守卫只防"手滑访问"，**真正的安全在后端 JWT**：租户身份来自 token，`/documents`、`/feedback` 全部按 token 里的 tenant_id 过滤，前端改 body 无效。
-- 登录页已改为**账号密码登录**（`POST /auth/login`）：身份（租户/角色）由账号记录决定，客户端不能自报。`/auth/token` 演示签发接口在 prototype 档仍保留做兼容/联调，生产必须 `DEMO_TOKEN_ISSUER=false` 并切 `USER_STORE_BACKEND=pg`；企业 SSO 尚未实现。
-- token 存 localStorage 是原型档实现，生产应换 HttpOnly Cookie 防 XSS。
+- 登录页是**账号密码登录**（`POST /auth/login`）：身份（租户/角色）由账号记录决定，客户端不能自报。已绑定 MFA 的账号第一步只拿到短期 `mfa_token`（auth store 不落 token），必须通过 `/auth/mfa/verify` 才建立会话；axios 拦截器对 `/auth/login`、`/auth/mfa/verify`、`/auth/sso/*` 的 401 不跳转，留给页面展示错误。`/auth/token` 演示签发接口在 prototype 档仍保留做兼容/联调，生产必须 `DEMO_TOKEN_ISSUER=false` 并切 `USER_STORE_BACKEND=pg`。
+- 企业 SSO 登录：登录页读取 `GET /auth/sso/config` 决定是否显示 IdP 按钮；回调用一次性 ticket 换 token，access_token 不出现在 URL；SSO 账号的 MFA 由 IdP 负责，本地「账号安全」页只对本地账号开放绑定。
+- 仍未做：refresh token（access token 过期需重新登录）、找回密码 / 邮件验证、HttpOnly Cookie 存储。token 存 localStorage 是原型档实现，生产应换 HttpOnly Cookie 防 XSS。
 
 ## 七、端到端实测（真实命令输出）
 

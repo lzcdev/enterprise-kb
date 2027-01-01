@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import threading
 from typing import Callable, Optional, TypeVar
 
@@ -23,8 +24,11 @@ T = TypeVar("T")
 
 _COLUMNS = (
     "username, tenant_id, password_hash, role, status, "
-    "token_version, created_at, updated_at"
+    "token_version, created_at, updated_at, "
+    "email, auth_source, external_subject, "
+    "mfa_enabled, mfa_secret, mfa_recovery_codes, mfa_last_step"
 )
+_PLACEHOLDERS = ", ".join(["%s"] * 15)
 
 
 class PGUserStore:
@@ -96,9 +100,26 @@ class PGUserStore:
             status TEXT NOT NULL DEFAULT 'active',
             token_version INTEGER NOT NULL DEFAULT 0,
             created_at DOUBLE PRECISION NOT NULL DEFAULT 0,
-            updated_at DOUBLE PRECISION NOT NULL DEFAULT 0
+            updated_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+            email TEXT NOT NULL DEFAULT '',
+            auth_source TEXT NOT NULL DEFAULT 'local',
+            external_subject TEXT NOT NULL DEFAULT '',
+            mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+            mfa_secret TEXT NOT NULL DEFAULT '',
+            mfa_recovery_codes TEXT NOT NULL DEFAULT '[]',
+            mfa_last_step INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id);
+        -- 老库升级：已有 users 表补列（幂等）
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_source TEXT NOT NULL DEFAULT 'local';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS external_subject TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_secret TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_recovery_codes TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_last_step INTEGER NOT NULL DEFAULT 0;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_subject
+            ON users (auth_source, external_subject) WHERE external_subject <> '';
         """
 
         def op(conn):
@@ -110,6 +131,10 @@ class PGUserStore:
 
     @staticmethod
     def _row_to_user(row) -> User:
+        try:
+            recovery_codes = json.loads(row[13] or "[]")
+        except ValueError:
+            recovery_codes = []
         return User(
             username=row[0],
             tenant_id=row[1],
@@ -119,6 +144,24 @@ class PGUserStore:
             token_version=int(row[5] or 0),
             created_at=float(row[6] or 0.0),
             updated_at=float(row[7] or 0.0),
+            email=row[8] or "",
+            auth_source=row[9] or "local",
+            external_subject=row[10] or "",
+            mfa_enabled=bool(row[11]),
+            mfa_secret=row[12] or "",
+            mfa_recovery_codes=list(recovery_codes) if isinstance(recovery_codes, list) else [],
+            mfa_last_step=int(row[14] or 0),
+        )
+
+    @staticmethod
+    def _user_params(user: User) -> tuple:
+        """INSERT 用的 15 个参数，顺序与 _COLUMNS 完全一致。"""
+        return (
+            user.username, user.tenant_id, user.password_hash, user.role,
+            user.status, user.token_version, user.created_at, user.updated_at,
+            user.email, user.auth_source, user.external_subject,
+            user.mfa_enabled, user.mfa_secret,
+            json.dumps(user.mfa_recovery_codes), user.mfa_last_step,
         )
 
     def get(self, username: str) -> Optional[User]:
@@ -136,13 +179,10 @@ class PGUserStore:
     def create(self, user: User) -> None:
         sql = f"""
         INSERT INTO users ({_COLUMNS})
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES ({_PLACEHOLDERS})
         ON CONFLICT (username) DO NOTHING
         """
-        params = (
-            user.username, user.tenant_id, user.password_hash, user.role,
-            user.status, user.token_version, user.created_at, user.updated_at,
-        )
+        params = self._user_params(user)
 
         def op(conn):
             with conn.cursor() as cur:
@@ -158,12 +198,19 @@ class PGUserStore:
         sql = """
         UPDATE users
            SET tenant_id = %s, password_hash = %s, role = %s, status = %s,
-               token_version = %s, updated_at = %s
+               token_version = %s, updated_at = %s,
+               email = %s, auth_source = %s, external_subject = %s,
+               mfa_enabled = %s, mfa_secret = %s, mfa_recovery_codes = %s,
+               mfa_last_step = %s
          WHERE username = %s
         """
         params = (
             user.tenant_id, user.password_hash, user.role, user.status,
-            user.token_version, user.updated_at, user.username,
+            user.token_version, user.updated_at,
+            user.email, user.auth_source, user.external_subject,
+            user.mfa_enabled, user.mfa_secret,
+            json.dumps(user.mfa_recovery_codes), user.mfa_last_step,
+            user.username,
         )
 
         def op(conn):

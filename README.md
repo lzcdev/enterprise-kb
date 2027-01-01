@@ -54,16 +54,22 @@
 | `EMBEDDING_BASE_URL` | 空 | URL | embedding 独立部署端点；留空回退 `LLM_BASE_URL`（单端点部署兼容） |
 | 探针端点 | — | — | `/health/live` 进程存活（挂了才重启）、`/health/ready` 按启用后端探测对应 DSN/依赖（PG 区分租户库 `PG_DSN` 与文档库 `DOCUMENTS_PG_DSN`；失败 503 摘流量，不重启）；原 `/health` 保留兼容 |
 
-**账号与访问控制**（用户名密码登录）：
+**账号与访问控制**（账号密码 + MFA + 企业 SSO）：
 
 | 配置项 | 默认 | 可选 | 说明 |
 |---|---|---|---|
 | `USER_STORE_BACKEND` | `memory` | `pg` | 账号存储：memory 仅 prototype（内置演示账号）；local-prod / enterprise 启动自检要求 `pg`（PostgreSQL `users` 表，不预置默认口令） |
 | `USERS_PG_DSN` | 空 | DSN | 账号库连接串；留空回退 `PG_DSN` |
-| `ACCESS_TOKEN_TTL_SECONDS` | `3600` | — | access token 有效期；改密/重置密码/停用账号会让旧 token 立即失效（token_version + 实时状态校验） |
+| `ACCESS_TOKEN_TTL_SECONDS` | `3600` | — | access token 有效期；改密/重置密码/停用账号/MFA 变更会让旧 token 立即失效（token_version + 实时状态校验） |
 | `LOGIN_MAX_ATTEMPTS` / `LOGIN_WINDOW_SECONDS` | `10` / `60` | — | 登录失败限流（按 IP + 用户名分桶，生产走 Redis 共享） |
+| `MFA_ENABLED` / `MFA_ISSUER` | `true` / `enterprise-kb` | — | 本地账号自助绑定 TOTP（RFC 6238，6 位 / 30 秒 / 允许 ±1 时间步）；`/auth/mfa/setup` → `/auth/mfa/enable`，启用后登录第一步只发 5 分钟 `mfa_token`（purpose=mfa，不能访问业务接口），`/auth/mfa/verify` 提交动态码或一次性恢复码才换 access token；同时间步防重放、恢复码用一次即作废 |
+| `MFA_MAX_ATTEMPTS` / `MFA_WINDOW_SECONDS` / `MFA_CHALLENGE_TTL_SECONDS` | `5` / `60` / `300` | — | 二次验证失败限流（按 IP + 用户名）与 mfa_token 有效期；关闭 MFA 需密码 + 动态码/恢复码双重确认；管理员可用 `/users/{username}/reset-mfa` 兜底 |
+| `OIDC_ENABLED` / `OIDC_PROVIDER_NAME` | `false` / `企业 SSO` | — | 企业 SSO（OIDC Authorization Code + PKCE）：`/auth/sso/login` → IdP 授权页 → `/auth/sso/callback` → 一次性 ticket 302 回前端 `/sso/callback` → `/auth/sso/exchange` 换本地 JWT；access_token 不出现在 URL |
+| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` / `OIDC_REDIRECT_URI` / `OIDC_SCOPES` | 空 / 空 / 空 / 本机回调 / `openid profile email` | — | IdP 接入参数；id_token 只接受 RS256（JWKS 验签），校验 iss / aud / exp / nonce；state 为自包含 HMAC 签名串（带 PKCE verifier），无需服务端会话存储 |
+| `OIDC_AUTO_PROVISION` / `OIDC_DEFAULT_TENANT` | `true` / `default` | — | 首次 SSO 登录自动建号（role=user，归属默认租户）；按 IdP 的 `sub` 映射（display name 变化不会产生新账号）；同名本地账号存在时拒绝自动接管。关闭后须管理员预先建号 |
+| `FRONTEND_BASE_URL` / `SSO_TICKET_TTL_SECONDS` | `http://127.0.0.1:5173` / `60` | — | SSO 回调后前端地址与一次性 ticket 有效期（多副本部署 ticket 存 Redis，跟随 `RATE_LIMIT_BACKEND=redis`） |
 
-> 账号密码之外的 SSO/OIDC、MFA、refresh token、找回密码尚未实现；首次部署创建管理员见 `scripts/create_user.py`。prototype 档的演示口令仅用于本地体验，生产档自检禁止内存账号存储。
+> 仍未实现：refresh token、找回密码 / 邮件验证、LDAP、独立审计日志存储（账号事件目前写结构化日志）。首次部署创建管理员见 `scripts/create_user.py`；SSO 账号不能走本地密码登录与重置密码。prototype 档的演示口令仅用于本地体验，生产档自检禁止内存账号存储。
 
 **检索模式**（与档位独立组合）：
 
@@ -91,7 +97,7 @@
 > 内存档会话带 TTL（`SESSION_TTL_SECONDS`）与容量上限，防止被遗弃的 session_id 泄漏内存。
 > Redis 包延迟导入：prototype/CI 档零依赖；选 redis 后端才需 `pip install redis`。
 
-## 完成进度（截至 2026-12-31，账号密码体系已补）
+## 完成进度（截至 2026-12-31，账号密码 + MFA + SSO 已补）
 
 - [x] 任务 1 项目骨架：配置（pydantic-settings）、数据契约（pydantic）、抽象接口（Protocol）、组件工厂
 - [x] 任务 2 文档解析与切分：PyMuPDF/Docling 双解析器、递归字符切分 + 标题上下文、多格式测试数据
@@ -109,6 +115,7 @@
 - [x] P0 生产可运行性补齐（PR #14 / #15）：生产后端依赖清单进镜像、readiness 按启用后端探测对应 DSN、异步建库任务状态可切 Redis 多副本共享
 - [x] 真实后端接线与多副本修复（PR #16）：Chroma 支持服务端 HttpClient、MinIO 接入文档服务与 readiness 探针、PG 存储断线重连、建库失败清理孤儿对象、检索缓存引入代次失效
 - [x] 账号密码身份体系：UserStore（memory / PG）、PBKDF2-HMAC-SHA256 加盐哈希、`/auth/login`、`/auth/me`、自助改密、管理员 `/users` 账号管理（停用/角色/重置密码）、登录失败限流与账号管理控制台；停用/改密后旧 token 立即失效
+- [x] MFA 与企业 SSO：本地账号 TOTP 绑定 / 动态码 / 一次性恢复码、mfa_token 挑战凭证与防重放、管理员重置 MFA；OIDC Authorization Code + PKCE、签名 state、RS256 id_token 验签、JIT 建号与一次性 ticket 换 token
 - [x] CI/CD 与灰度蓝绿：GitHub Actions 四道卡点 + 分支保护门禁（已实测拦截）、状态机切流与秒级回滚。见 [docs/RELEASE.md](docs/RELEASE.md)
 - [x] 真语义模型蓝绿迁移：哈希 0.50 → Qwen3 0.75（+0.25），15 项测试固化模型-索引联动。见 [docs/ROLLOUT.md](docs/ROLLOUT.md)
 - [x] Vue 管理后台 + Agent 工作台（PR #4/#5）：登录/文档管理/流式问答/租户配置/效果看板，Function Calling 双实现 + ReAct + 会话记忆
@@ -124,7 +131,7 @@ python -m venv .venv
 # ★ 一键本地验证：7 层全链路（配置/解析/检索/生成/API/评测门禁/测试）
 .venv/bin/python scripts/verify_local.py
 
-# 全量单元测试（284 passed / 6 skipped）
+# 全量单元测试（306 passed / 6 skipped）
 .venv/bin/python -m pytest -q
 
 # 前端控制台：后端 + Vite 双终端启动（详见 docs/FRONTEND.md）
@@ -225,7 +232,7 @@ docs/                 架构设计 + 生产改造 + 部署 + 评测 + 发布 + �
 .github/workflows/    CI 质量门 + CD 部署与灰度发布
 deploy/               docker-compose + schema.sql
 data/eval/            评测集 golden.json + 基线 baseline.json + 报告
-tests/                37 个测试文件，284 passed / 6 skipped
+tests/                39 个测试文件，306 passed / 6 skipped
 ```
 
 ## 架构特性
@@ -236,4 +243,4 @@ tests/                37 个测试文件，284 passed / 6 skipped
 4. **多租户**：四层配置覆盖链（只存差异）+ 身份闸门 + 数据隔离，支持几万租户。
 5. **平滑升级**：namespace 编码模型版本 + metadata 版本标记，蓝绿迁移可回滚。
 6. **多模态**：可拔插视频切分策略，时间戳贯穿契约，支持跳转播放溯源。
-7. **账号与权限**：用户名密码登录（PBKDF2 加盐哈希、登录失败限流、停用/改密后旧 token 立即失效），`user` / `admin` 角色隔离，账号表可切 PostgreSQL。
+7. **账号与权限**：用户名密码登录（PBKDF2 加盐哈希、登录失败限流、停用/改密后旧 token 立即失效），`user` / `admin` 角色隔离；本地账号支持 TOTP 多因素与一次性恢复码；企业 SSO（OIDC + PKCE）单点登录，账号表可切 PostgreSQL。

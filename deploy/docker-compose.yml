@@ -97,6 +97,21 @@ services:
       # 账号体系：生产档（local-prod）要求落 PostgreSQL；首次部署用 scripts/create_user.py 建管理员
       USER_STORE_BACKEND: ${USER_STORE_BACKEND:-pg}
       ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-3600}
+      # MFA：本地账号可自助绑定 TOTP；登录第一步通过后发 5 分钟 mfa_token，动态码/恢复码二次验证后才发 access token
+      MFA_ENABLED: ${MFA_ENABLED:-true}
+      MFA_ISSUER: ${MFA_ISSUER:-enterprise-kb}
+      # 企业 SSO（OIDC）：默认关闭；启用时在 .env 配齐 issuer/client_id/secret/redirect_uri
+      OIDC_ENABLED: ${OIDC_ENABLED:-false}
+      OIDC_PROVIDER_NAME: ${OIDC_PROVIDER_NAME:-企业 SSO}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-http://localhost:8000/auth/sso/callback}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid profile email}
+      OIDC_AUTO_PROVISION: ${OIDC_AUTO_PROVISION:-true}
+      OIDC_DEFAULT_TENANT: ${OIDC_DEFAULT_TENANT:-default}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:8000}
+      SSO_TICKET_TTL_SECONDS: ${SSO_TICKET_TTL_SECONDS:-60}
       CHROMA_PERSIST_DIR: /app/data/chroma
       # W0：原文入对象存储、元数据落库。默认 local/json 与历史一致；
       # 生产在 .env 里切 minio/pg 并注入真实凭证（见 docs/PRODUCTION.md）。

@@ -3,7 +3,7 @@
     <div class="page-header">
       <div>
         <h1 class="page-title">账号管理</h1>
-        <p class="page-subtitle">用户名密码账号：账号归属租户与角色，停用 / 重置密码后旧 token 立即失效</p>
+        <p class="page-subtitle">账号与角色：账号可来自本地密码或企业 SSO；停用 / 重置密码 / 重置 MFA 后旧 token 立即失效</p>
       </div>
       <div class="header-actions">
         <el-button :icon="Refresh" @click="load">刷新</el-button>
@@ -27,8 +27,15 @@
       <div v-if="error" class="error-text">{{ error }}</div>
       <el-table :data="users" v-loading="loading" stripe empty-text="暂无账号">
         <el-table-column prop="username" label="用户名" min-width="140" />
-        <el-table-column prop="tenant_id" label="租户" min-width="120" />
-        <el-table-column label="角色" width="110">
+        <el-table-column prop="tenant_id" label="租户" min-width="110" />
+        <el-table-column label="登录方式" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" effect="plain" round>
+              {{ row.auth_source === 'oidc' ? 'SSO' : '本地密码' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="角色" width="100">
           <template #default="{ row }">
             <el-tag :type="row.role === 'admin' ? 'warning' : 'info'" size="small" effect="light" round>
               {{ row.role === 'admin' ? '管理员' : '普通用户' }}
@@ -42,16 +49,24 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="创建时间" min-width="160">
+        <el-table-column label="MFA" width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.mfa_enabled ? 'success' : 'info'" size="small" effect="light" round>
+              {{ row.mfa_enabled ? '已开启' : '未开启' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建时间" min-width="150">
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="270" fixed="right">
+        <el-table-column label="操作" width="290" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="toggleStatus(row)">
               {{ row.status === 'active' ? '停用' : '启用' }}
             </el-button>
             <el-button link type="primary" size="small" @click="toggleRole(row)">切换角色</el-button>
-            <el-button link type="warning" size="small" @click="openReset(row)">重置密码</el-button>
+            <el-button v-if="row.auth_source !== 'oidc'" link type="warning" size="small" @click="openReset(row)">重置密码</el-button>
+            <el-button v-if="row.mfa_enabled" link type="danger" size="small" @click="resetMfa(row)">重置 MFA</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -114,6 +129,8 @@ interface Account {
   tenant_id: string
   role: 'user' | 'admin'
   status: 'active' | 'disabled'
+  auth_source?: 'local' | 'oidc'
+  mfa_enabled?: boolean
   created_at: number
   updated_at: number
 }
@@ -236,6 +253,24 @@ async function submitReset() {
     ElMessage.error(errorMessage(e))
   } finally {
     saving.value = false
+  }
+}
+
+async function resetMfa(row: Account) {
+  try {
+    await ElMessageBox.confirm(
+      `确认重置 ${row.username} 的 MFA 绑定？该账号的验证器与恢复码将全部失效，旧 token 同时失效。`,
+      '重置 MFA', { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await http.post(`/users/${encodeURIComponent(row.username)}/reset-mfa`)
+    ElMessage.success(`已重置 ${row.username} 的 MFA`)
+    await load()
+  } catch (e) {
+    ElMessage.error(errorMessage(e))
   }
 }
 

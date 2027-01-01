@@ -40,6 +40,9 @@
         <el-menu-item v-if="auth.isAdmin" index="/users">
           <el-icon><UserFilled /></el-icon><template #title>账号管理</template>
         </el-menu-item>
+        <el-menu-item index="/security">
+          <el-icon><Lock /></el-icon><template #title>账号安全</template>
+        </el-menu-item>
         <el-menu-item index="/evaluation">
           <el-icon><DataAnalysis /></el-icon><template #title>效果看板</template>
         </el-menu-item>
@@ -121,6 +124,7 @@
         <el-menu-item index="/agent"><el-icon><Cpu /></el-icon><span>Agent 工作台</span></el-menu-item>
         <el-menu-item index="/documents"><el-icon><FolderOpened /></el-icon><span>知识库管理</span></el-menu-item>
         <el-menu-item index="/tenants"><el-icon><OfficeBuilding /></el-icon><span>租户与配置</span></el-menu-item>
+        <el-menu-item index="/security"><el-icon><Lock /></el-icon><span>账号安全</span></el-menu-item>
         <el-menu-item index="/evaluation"><el-icon><DataAnalysis /></el-icon><span>效果看板</span></el-menu-item>
       </el-menu>
     </el-drawer>
@@ -132,7 +136,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ChatDotRound, Cpu, FolderOpened, OfficeBuilding, DataAnalysis,
-  Expand, Fold, Menu, ArrowRight, ArrowDown, Document, SwitchButton, UserFilled,
+  Expand, Fold, Menu, ArrowRight, ArrowDown, Document, SwitchButton,
+  UserFilled, Lock,
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { getStats } from '@/api/resources'
